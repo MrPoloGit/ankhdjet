@@ -12,6 +12,8 @@ The command surface (`-h` on any command is the flag reference):
 | `ankhdjet compile <model> -o out/` | checkpoint to a complete design bundle; `--harden` adds the hard-macro view |
 | `ankhdjet verify --dir out/` | bit-exact audit of an emitted mask set against its checkpoint |
 | `ankhdjet estimate -- --list-pdks` | area + bracketed throughput report for any model shape on any descriptor |
+| `ankhdjet estimate -- --total-weights N --weight-bits B` | storage area at any precision from a bare weight count |
+| `ankhdjet estimate -- --repo-id <model> --groups groups.yaml` | whole-chip area at any precision from a checkpoint's tensor headers |
 | `ankhdjet compare` | side-by-side area/throughput across the discovered descriptors |
 | `ankhdjet fit --bracketed` | largest canonical model shape that fits a die budget |
 | `ankhdjet pdk list` / `pdk validate <name>` | discover and conformance-check PDK packs |
@@ -92,7 +94,8 @@ bug has to survive all of that to ship.
 **Estimators.** The area model takes IR + config + a PDK descriptor
 YAML and produces block-level area (cells from the anchored
 um2/weight, periphery from synthesis-anchored gate counts, KV SRAM,
-attention engine, overhead) plus a cycle model for tok/s. The throughput calibration back-fits the derating
+attention engine, overhead) plus a cycle model for tok/s. The
+throughput calibration back-fits the derating
 knobs (clock skew vs area, wire hops, KV access cycles) from
 independent evidence classes (silicon back-fits of open-PDK
 tapeouts, IRDS interconnect scaling, SRAM datasheets) into the
@@ -104,6 +107,71 @@ RTL, and the verification chain proves both re-expressions compute
 the same integers the checkpoint does; that is why "the weights are
 the mask, everything else is fixed" holds from a HuggingFace repo id
 to signed-off GDS.
+
+## Estimates at any precision
+
+Area does not depend on the compile path, so `ankhdjet estimate` sizes
+weights of any stored precision. One array model covers every format,
+and a format is data in `precisions.yaml`, so a pack can add its own.
+The `ternary` format uses the verified bitcell. The `multibit` format
+uses a compact published ROM cell from the PDK descriptor, one bitline
+per stored bit, and a plain multiply-accumulate lane, so these figures
+reproduce without any verified multi-bit cell.
+
+A bare weight count gives the storage area, with no checkpoint.
+
+```bash
+ankhdjet estimate -- --pdk asap7 --total-weights 8e9 --weight-bits 6
+```
+
+A group file gives the whole-chip area of a real checkpoint, read from
+its safetensors headers without downloading a weight.
+
+```bash
+ankhdjet estimate -- --pdk asap7 --repo-id <model> --groups groups.yaml
+```
+
+Rules match the full tensor name top to bottom and the first match
+wins. A tensor no rule matches stays off the fabric, and the report
+counts it.
+
+```yaml
+- match: "\\.mlp\\."       # a regular expression
+  bits: 6                # stored bits per weight
+  cols_per_lane: 8       # columns per lane, omit for one lane per output
+- match: "embed_tokens"
+  bits: 8
+  lanes: false           # a lookup table, read with no lanes
+  requantize: false      # no requantizers of its own
+- match: "packed$"
+  bits: 4
+  packing: 2             # weights stored per tensor element
+- match: "scale$"
+  off_fabric: true       # counted in another group's bits
+```
+
+These flags adjust any report.
+
+- `--subcol-rows`: rows per bitline
+- `--cols-per-lane`: columns muxed onto one lane, for the whole model
+- `--cell-um2`: the area of one stored cell, in place of the descriptor's
+- `--array-eff`: a macro efficiency, in place of the counted bitline
+  periphery and array overhead
+- `--kv-context`: KV cache size in tokens
+- `--kv-bytes-per-token`: bytes a token adds to the KV cache, with `--groups`
+- `--state-bytes`: fixed state per sequence beside the KV cache, with `--groups`
+
+The KV cache is sized for one stream at the model's position limit
+unless `--kv-context` sets it. The same capacity serves shorter streams
+in parallel. With `--groups`, bytes per token come from the checkpoint's
+cached projections under latent attention, and from the config's
+attention heads otherwise. Only layers that keep a cache count, so a
+linear-attention block's recurrent state goes through `--state-bytes`.
+
+Every report prints where its cell, bitline, lane and KV figures came
+from, and says so when any of them came from a restricted pack. Bracketed
+throughput applies to the compile path at its default geometry, and the
+other reports give area only.
 
 ## PDK packs and numbers
 

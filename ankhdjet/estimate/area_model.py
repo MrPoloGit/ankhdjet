@@ -117,6 +117,7 @@ class ArrayPlan:
     bits: float = 0.0
     cols_per_lane: int = 0          # M, 0 = one lane per output, every bitline sampled
     lanes: bool = True              # False = a lookup table, read with no lanes
+    requantize: bool = True         # False = no requantizers of its own
 
 
 @dataclass
@@ -225,6 +226,10 @@ class PipelineAreaReport:
     clock_domain_area_mm2: float = 0.0  # 0 = single-domain; else tile area for sqrt
     off_fabric_params: int = 0      # params excluded from the ternary fabric
     off_fabric_layers: tuple = ()   # their names (e.g. a bf16-tied lm_head)
+    bitline_um2: float = 0.0        # the peripherals subtotal, split
+    lane_um2: float = 0.0
+    requant_um2: float = 0.0
+    array_overhead_um2: float = 0.0
 
     @property
     def total_mm2(self) -> float:
@@ -528,6 +533,7 @@ def estimate_layer(
         total_um2=total_um2,
         active_cells=int(W.num_nonzero),
         total_positions=n * m,
+        acc_bits=wacc,
     )
 
 
@@ -569,6 +575,10 @@ def estimate_pipeline(
     biroma: bool = False,
     off_fabric_layers: tuple[str, ...] = (),
     state_bytes: int = 0,
+    plan: ArrayPlan | None = None,
+    plans: dict[str, ArrayPlan] | None = None,
+    cell_um2: float = 0.0,
+    array_eff: float = 0.0,
 ) -> PipelineAreaReport:
     """Full pipeline area breakdown.
 
@@ -591,7 +601,17 @@ def estimate_pipeline(
         state_bytes: per-stream state that does not grow with the context
             (the recurrent state of linear-attention blocks), kept in the
             same SRAM as the KV cache.
+        plan: how to build every array, the compile format by default.
+        plans: per-layer plans by layer name, ahead of `plan`.
+        cell_um2, array_eff: see estimate_array.
     """
+    def plan_of(layer) -> ArrayPlan | None:
+        return (plans or {}).get(layer.name, plan)
+
+    def requantizes(layer) -> bool:
+        p = plan_of(layer)
+        return p is None or p.requantize
+
     fabric_layers = [l for l in model.layers if l.name not in off_fabric_layers]
     off_fabric_params = sum(
         l.input_dim * l.output_dim
@@ -602,13 +622,13 @@ def estimate_pipeline(
         bit_parallel=cfg.bit_parallel, k_bits=cfg.k_bits,
         nor_array=getattr(cfg, "nor_array", True),
         subcol_rows=getattr(cfg, "subcol_rows", 64),
-        biroma=biroma,
+        biroma=biroma, plan=plan_of(l), cell_um2=cell_um2, array_eff=array_eff,
     ) for l in fabric_layers]
     include_ser = (tile_cols == 1)  # serializer only needed in per-column mode
     between_reports = [
         estimate_between(i, fabric_layers[i].output_dim, pdk,
                          include_serializer=include_ser)
-        for i in range(len(fabric_layers) - 1)
+        for i in range(len(fabric_layers) - 1) if requantizes(fabric_layers[i])
     ]
 
     cells_total = sum(lr.cells_um2 for lr in layer_reports)
@@ -625,8 +645,9 @@ def estimate_pipeline(
         # between_layer can drive a clean activation into the next stage.
         flops_per_gate = 8.0
         for l, lr in zip(fabric_layers, layer_reports):
-            _, wacc = _column_widths(l.input_dim, cfg.k_bits)
-            flops = wacc * l.output_dim
+            if not requantizes(l):
+                continue
+            flops = lr.acc_bits * l.output_dim
             pipeline_reg_um2 += (
                 flops * flops_per_gate * pdk.gate_equivalent_um2
                 * pdk.synth_calibration
@@ -646,7 +667,13 @@ def estimate_pipeline(
         sub = max(1, cfg.subcol_rows)
         for l in fabric_layers:
             n_rows = max(1, l.input_dim)
-            per_layer.append(serial_factor * min(n_rows, sub))
+            p = plan_of(l)
+            if p is not None and p.cols_per_lane:
+                # a lane with a multiplier takes the whole activation in a clock
+                word = p.precision.multiplier_gates or p.precision.lane_gates
+                per_layer.append((1 if word else serial_factor) * sub * p.cols_per_lane)
+            else:
+                per_layer.append(serial_factor * min(n_rows, sub))
     else:
         for l in fabric_layers:
             cols_per_tile = min(l.output_dim, tile_cols) if tile_cols > 0 else l.output_dim
@@ -734,4 +761,8 @@ def estimate_pipeline(
                                else derived_domain_mm2),
         off_fabric_params=off_fabric_params,
         off_fabric_layers=tuple(off_fabric_layers),
+        bitline_um2=sum(lr.bitline_um2 for lr in layer_reports),
+        lane_um2=sum(lr.lane_um2 for lr in layer_reports),
+        requant_um2=between_total + pipeline_reg_um2,
+        array_overhead_um2=sum(lr.array_overhead_um2 for lr in layer_reports),
     )
