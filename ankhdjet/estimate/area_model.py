@@ -297,10 +297,15 @@ def attention_lanes_from_area(pdk: PDK, area_mm2: float,
 SAMPLER_GATES = 6.8
 PRECHARGE_GATES_PER_RAIL = 5
 ACC_GATES_PER_BIT = 40              # flops + adder of a lane's accumulator
+# A wordline spans its macro, so one decoder and driver bank serves all of the
+# macro's columns. A row costs about 5.5 gates of decoder (tools/asap7_calibrate.py)
+# and a 4.5 gate driver (asap7 BUFx4).
+ROW_GATES = 10
+MACRO_COLS = 256                    # the emitted macro's columns
 
 
 def decoder_gates_per_col(subcol_rows: int) -> float:
-    return max(1, math.ceil(math.log2(subcol_rows + 1))) * 4
+    return subcol_rows * ROW_GATES / MACRO_COLS
 
 
 def estimate_array(
