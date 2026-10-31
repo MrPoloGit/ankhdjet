@@ -1,0 +1,13 @@
+# Weight formats as the area model sees them. A format is data, so the core
+# names none of them, the same rule PDK packs follow.
+#
+#   rails              bitlines per cell column
+#   cells_per_weight   cells one weight occupies, 0 = one cell per stored bit
+#   cell               the PDK field holding the format's cell area
+#   multiplier_gates   lane gates per weight bit x activation bit, on top of
+#                      the accumulator
+- name: ternary
+  rails: 2                  # BL+ and BL-
+  cells_per_weight: 1       # one transistor, its drain routed to either rail or to neither
+  cell: bitcell_um2
+  multiplier_gates: 0       # the lane adds, subtracts or skips

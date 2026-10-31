@@ -32,6 +32,7 @@ import yaml
 from ankhdjet.estimate.throughput_calibration import pdk_data_root
 
 PACK_MANIFEST = "pack.yaml"
+PRECISIONS = "precisions.yaml"
 ENTRY_POINT_GROUP = "ankhdjet.pdks"
 TIERS = ("estimate", "abstracts", "physical")
 
@@ -120,7 +121,7 @@ def descriptor_files() -> list[Path]:
                 seen.add(r)
                 out.append(f)
     for f in sorted(pdk_data_root().glob("*.yaml")):
-        if f.name.startswith("calibrat"):
+        if f.name.startswith("calibrat") or f.name == PRECISIONS:
             continue
         r = f.resolve()
         if r not in seen:
