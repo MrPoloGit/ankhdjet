@@ -151,39 +151,39 @@ above.
 
 ## Ternary checkpoint coverage
 
-The frontend is checkpoint-agnostic: any HuggingFace release whose
+The frontend is checkpoint-agnostic. Any HuggingFace release whose
 matmul weights decode to {-1, 0, +1} with per-tensor scales compiles,
 with the storage format detected per tensor (packed 2-bit,
-ternary-valued float, opt-in absmean for QAT master weights; anything
-else is refused with a precise diagnosis, never silently quantized).
-Coverage measured across five organizations' releases; die area is
-the calibrated ASAP7 estimator's minimum-area configuration (digital
-tier, mid bracket, 4096-token KV):
+ternary-valued float, opt-in absmean for QAT master weights). Anything
+else is refused with a precise diagnosis, never silently quantized.
+Coverage is measured across five organizations' releases. Die area is
+`ankhdjet estimate -- --pdk asap7 --repo-id <checkpoint> --subcol-rows
+256 --kv-context 4096`, the estimator's minimum-area configuration at
+256 rows per bitline.
 
 | Checkpoint | Storage | Fabric weights | Ingest evidence | ASAP7 die (mm2) |
 |---|---|---|---|---|
-| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 57 |
-| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | config-only (absmean opt-in applies) | 210 |
-| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | full decode (zero frac 0.297) | 213 |
-| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 282 |
-| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | full decode (zero frac 0.411) | 238 |
-| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 340 |
-| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | config-only | 424 |
-| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | config-only | 671 |
-| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | config-only | 759 |
-| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | config-only | 950 |
-| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | config-only | 997 |
-| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | full decode, streamed (zero frac 0.357) | 988 |
+| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 48 |
+| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | config-only (absmean opt-in applies) | 159 |
+| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | full decode (zero frac 0.297) | 128 |
+| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 177 |
+| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | full decode (zero frac 0.411) | 120 |
+| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 185 |
+| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | config-only | 208 |
+| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | config-only | 432 |
+| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | config-only | 486 |
+| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | config-only | 459 |
+| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | config-only | 484 |
+| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | full decode, streamed (zero frac 0.357) | 472 |
 
-Everything at 3.9 B fabric weights and below estimates inside one
-reticle-class ASAP7 die (~815 mm2); the ~7 B releases estimate just
-past one reticle, the multi-die class. The refusal
+Every release estimates inside one reticle-class ASAP7 die (~815
+mm2), the largest at 486 mm2. The refusal
 posture is quantified by a cross-format experiment on the flagship:
 applying the absmean transform to the released bf16 master weights
 reproduces 98.47% of the packed release's ternary values (31.9 M of
 2,084 M positions differ, rounding-boundary flips on
 bf16-quantized masters), so coercing a non-ternary checkpoint
-produces a near twin of the model, not the model; the strict ladder
+produces a near twin of the model, not the model. The strict ladder
 therefore decodes exact ternary storage only and quantizes nothing
 without an explicit request.
 
