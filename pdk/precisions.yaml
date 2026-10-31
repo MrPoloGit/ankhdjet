@@ -6,8 +6,13 @@
 #   cell               the PDK field holding the format's cell area
 #   multiplier_gates   lane gates per weight bit x activation bit, on top of
 #                      the accumulator
+#   lane_gates         a fixed lane instead of accumulator + multiplier
 - name: ternary
   rails: 2                  # BL+ and BL-
   cells_per_weight: 1       # one transistor, its drain routed to either rail or to neither
   cell: bitcell_um2
   multiplier_gates: 0       # the lane adds, subtracts or skips
+- name: multibit
+  rails: 1                  # one bitline per stored bit
+  cell: rom_bit_um2
+  multiplier_gates: 27      # a plain multiply-accumulate, fit by tools/asap7_calibrate.py

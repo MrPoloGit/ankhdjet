@@ -29,6 +29,7 @@
   process_nm: 65
   node_scale: 4.0                   # (130/65)^2 = 4
   bitcell_um2: 0.5525            # 2.21 / 4
+  rom_bit_um2: 0.075             # YOLoC 28 nm NOR cell 0.014 um^2 x (65/28)^2 (https://arxiv.org/abs/2206.00379)
   gate_equivalent_um2: 1.25         # 5.0 / 4
   transistors_per_gate: 4
   popcount_gates_per_row: 25
@@ -51,6 +52,7 @@
   process_nm: 28
   node_scale: 21.6                  # (130/28)^2 ~= 21.6
   bitcell_um2: 0.149             # 2.21 x 90/340 metal pitch x 117/460 gate pitch (https://www.realworldtech.com/iedm-2010/6, https://semiwiki.com/semiconductor-manufacturers/tsmc/1789-16nm-finfet-versus-20nm-planar/)
+  rom_bit_um2: 0.014             # YOLoC 28 nm NOR cell (https://arxiv.org/abs/2206.00379)
   gate_equivalent_um2: 0.23         # raw gate density 3900 kgate/mm^2 gives 0.26 per NAND2 (https://www.eetimes.com/?p=1171184)
   transistors_per_gate: 4
   popcount_gates_per_row: 25
@@ -73,6 +75,7 @@
   process_nm: 6
   node_scale: 469.4                 # (130/6)^2 ~= 469
   bitcell_um2: 0.032             # 2.21 x 40/340 metal pitch x 57/460 gate pitch (https://us.design-reuse.com/news/41051/tsmc-ibm-7-nm.html, https://en.wikichip.org/wiki/N7)
+  rom_bit_um2: 0.0030            # YOLoC 28 nm NOR cell 0.014 um^2 x 40/90 metal x 57/117 gate pitch (https://arxiv.org/abs/2206.00379)
   gate_equivalent_um2: 0.037        # NAND2 area, N7's 91.2 MTr/mm^2 over 4 transistors (https://en.wikichip.org/wiki/N7) less N6's 18% logic density gain
   transistors_per_gate: 4
   popcount_gates_per_row: 25

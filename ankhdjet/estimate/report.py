@@ -1,5 +1,6 @@
-"""Compile any HuggingFace BitNet-class ternary model to any PDK in
-pdk/*.yaml: area + bracketed throughput report.
+"""Estimate any HuggingFace model on any PDK in pdk/*.yaml: area report
+plus bracketed throughput for the formats the compile path takes, and a
+storage report from a bare weight count at any precision.
 
 First-principles derivation: every architectural decision (tile_cols,
 attention engine size, clock domains) is computed from the workload +
@@ -12,6 +13,7 @@ Usage:
     ankhdjet estimate -- --pdk generic_6nm \\
         --repo-id microsoft/bitnet-b1.58-2B-4T --kv-context 4096
     ankhdjet estimate -- --list-pdks
+    ankhdjet estimate -- --pdk asap7 --total-weights 8e9 --weight-bits 6
 """
 
 from __future__ import annotations
@@ -20,13 +22,38 @@ import argparse
 import sys
 from pathlib import Path
 
-from ankhdjet.estimate.area_model import PDK, estimate_pipeline
+from ankhdjet.estimate.area_model import (
+    PDK, ArrayPlan, WeightGroup, estimate_pipeline, estimate_storage,
+)
 from ankhdjet.backend.verilog import PipelineConfig
 from ankhdjet.frontend.hf import load_config
 from ankhdjet.estimate.throughput_calibration import apply_bracket, load_calibrated
 
 
-from ankhdjet.pdks import discover_pdks
+from ankhdjet.pdks import discover_pdks, discover_precisions
+
+STORAGE_COLS_PER_LANE = 32
+
+
+def print_storage(args, pdk: PDK) -> int:
+    """The weight-count report, for a model with no checkpoint in reach."""
+    precision = discover_precisions()["multibit"]
+    cols = args.cols_per_lane or STORAGE_COLS_PER_LANE
+    plan = ArrayPlan(precision, bits=args.weight_bits, cols_per_lane=cols)
+    s = estimate_storage([WeightGroup("weights", int(args.total_weights), plan)], pdk,
+                         subcol_rows=args.subcol_rows, k_bits=args.k_bits,
+                         cell_um2=args.cell_um2, array_eff=args.array_eff)
+    if pdk.restricted or precision.restricted:
+        print("Figures from a restricted pack, not publicly reproducible")
+    print(f"Storage on {pdk.name}: {args.total_weights/1e9:,.1f} B weights at {args.weight_bits:g} bits, "
+          f"{args.subcol_rows} rows, {cols} columns per lane")
+    print(f"  ROM cells         : {s.cells_um2/1e6:>12,.1f} mm^2")
+    print(f"  Bitline periphery : {s.bitline_um2/1e6:>12,.1f} mm^2")
+    print(f"  Lanes             : {s.lane_um2/1e6:>12,.1f} mm^2 ({s.lanes:,} lanes)")
+    print(f"  Array overhead    : {s.array_overhead_um2/1e6:>12,.1f} mm^2")
+    print(f"  Die overhead      : {s.die_overhead_um2/1e6:>12,.1f} mm^2")
+    print(f"  TOTAL             : {s.total_mm2:>12,.1f} mm^2 (weights only, no KV cache or attention)")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(
         prog="ankhdjet estimate",
-        description="Compile any HF ternary model to any PDK; report area + bracketed throughput.")
+        description="Estimate any model on any PDK: area, with bracketed throughput where the compile path applies.")
     ap.add_argument("--pdk", default="asap7",
                     help=f"PDK name (one of: {', '.join(sorted(pdks))})")
     ap.add_argument("--repo-id", default="microsoft/bitnet-b1.58-2B-4T")
@@ -52,6 +79,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="Activation precision in bits (Microsoft BitNet "
                          "b1.58 reference is A8; some derivatives use A4 "
                          "for ~2x throughput on the same hardware).")
+    ap.add_argument("--total-weights", type=float, default=0.0,
+                    help="Estimate weight storage for this many weights at "
+                         "any precision, with no model config. Needs --weight-bits.")
+    ap.add_argument("--weight-bits", type=float, default=0.0,
+                    help="Stored bits per weight for --total-weights.")
+    ap.add_argument("--cols-per-lane", type=int, default=0,
+                    help="Columns muxed onto one accumulate lane.")
+    ap.add_argument("--cell-um2", type=float, default=0.0,
+                    help="Area of one stored cell, overriding the pack's figure.")
+    ap.add_argument("--array-eff", type=float, default=0.0,
+                    help="Macro array efficiency, replacing the counted bitline "
+                         "periphery and array overhead.")
     args = ap.parse_args(argv)
 
     if args.list_pdks:
@@ -67,6 +106,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     pdk = pdks[args.pdk]
+    if args.total_weights:
+        if not args.weight_bits:
+            ap.error("--total-weights needs --weight-bits")
+        return print_storage(args, pdk)
     if args.biroma:
         from ankhdjet.estimate.compare import biroma_applies
         args.biroma = biroma_applies(pdk, args.biroma)

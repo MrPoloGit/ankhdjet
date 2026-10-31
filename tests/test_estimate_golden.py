@@ -71,7 +71,7 @@ def test_estimate_matches_golden(key):
 
 
 def main() -> int:
-    pdks = discover_pdks()
+    pdks = {name: p for name, p in discover_pdks().items() if not p.restricted}
     out = {"pdks": sorted(pdks), "cases": {}}
     for name, pdk in sorted(pdks.items()):
         for rows in ROWS:

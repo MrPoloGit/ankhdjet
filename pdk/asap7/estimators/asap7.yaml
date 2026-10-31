@@ -17,6 +17,7 @@ name: asap7
 process_nm: 7
 node_scale: 344.9                 # (130/7)^2
 bitcell_um2: 0.027             # bitcell_v4 at ASAP7 pitches; see comment above
+rom_bit_um2: 0.0026            # YOLoC 28 nm NOR cell 0.014 um^2 x 36/90 metal x 54/117 gate pitch (https://arxiv.org/abs/2206.00379)
 gate_equivalent_um2: 0.058        # asap7sc7p5t NAND2xp33 from Liberty
 transistors_per_gate: 4
 popcount_gates_per_row: 25

@@ -38,6 +38,10 @@ class PDK:
     clock_mhz: float
     vdd_v: float
     synth_calibration: float = 1.0       # multiplier on per-gate area
+    # A compact published ROM cell, independent of the verified bitcell above,
+    # for one stored bit (0 = none for this node).
+    rom_bit_um2: float = 0.0
+    restricted: bool = False             # came from a restricted pack
     # Clock-tree skew derating: effective_fmax = clock_mhz / (1 + alpha*sqrt(area)).
     # alpha=0 means the YAML clock is taken as-is. The relevant area for
     # the sqrt is the synchronous DOMAIN area, not the full die — see
@@ -89,6 +93,8 @@ class Precision:
     cell: str = "bitcell_um2"       # the PDK field holding this format's cell
     bits: float = 0.0               # stored bits per weight, 0 = set per array
     multiplier_gates: float = 0.0   # lane gates per weight bit x activation bit
+    lane_gates: float = 0.0         # a fixed lane, 0 = accumulator + multiplier
+    restricted: bool = False        # came from a restricted pack
 
     @classmethod
     def all_from_yaml(cls, path: str | Path) -> list["Precision"]:
@@ -110,6 +116,7 @@ class ArrayPlan:
     precision: Precision
     bits: float = 0.0
     cols_per_lane: int = 0          # M, 0 = one lane per output, every bitline sampled
+    lanes: bool = True              # False = a lookup table, read with no lanes
 
 
 @dataclass
@@ -124,6 +131,50 @@ class ArrayArea:
     @property
     def total_um2(self) -> float:
         return self.cells_um2 + self.bitline_um2 + self.lane_um2 + self.overhead_um2
+
+
+@dataclass(frozen=True)
+class WeightGroup:
+    """Weights built the same way, the unit of a storage estimate."""
+    name: str
+    weights: int
+    plan: ArrayPlan
+
+
+@dataclass
+class StorageAreaReport:
+    pdk_name: str
+    groups: list[tuple[WeightGroup, ArrayArea]]
+    sram_um2: float
+    die_overhead_um2: float
+    total_um2: float
+
+    def _sum(self, field_name: str) -> float:
+        return sum(getattr(a, field_name) for _, a in self.groups)
+
+    @property
+    def cells_um2(self) -> float:
+        return self._sum("cells_um2")
+
+    @property
+    def bitline_um2(self) -> float:
+        return self._sum("bitline_um2")
+
+    @property
+    def lane_um2(self) -> float:
+        return self._sum("lane_um2")
+
+    @property
+    def array_overhead_um2(self) -> float:
+        return self._sum("overhead_um2")
+
+    @property
+    def lanes(self) -> int:
+        return sum(a.lanes for _, a in self.groups)
+
+    @property
+    def total_mm2(self) -> float:
+        return self.total_um2 / 1_000_000.0
 
 
 @dataclass
@@ -296,6 +347,7 @@ def attention_lanes_from_area(pdk: PDK, area_mm2: float,
 # synthesis: 1,081 um^2 / 32 bitlines / 5.0 um^2 per gate at SKY130.
 SAMPLER_GATES = 6.8
 PRECHARGE_GATES_PER_RAIL = 5
+COLUMN_MUX_GATES = 5.6              # per bitline, standard-cell tree (tools/asap7_calibrate.py)
 ACC_GATES_PER_BIT = 40              # flops + adder of a lane's accumulator
 # A wordline spans its macro, so one decoder and driver bank serves all of the
 # macro's columns. A row costs about 5.5 gates of decoder (tools/asap7_calibrate.py)
@@ -331,7 +383,10 @@ def estimate_array(
     bits = plan.bits or p.bits
     per_weight = p.cells_per_weight or bits
     positions = (weights + 1) // 2 if biroma else weights
-    cells_um2 = positions * per_weight * (cell_um2 or getattr(pdk, p.cell))
+    cell = cell_um2 or getattr(pdk, p.cell)
+    if cell <= 0:
+        raise ValueError(f"{pdk.name} has no {p.cell} figure for {p.name} weights, pass a cell area")
+    cells_um2 = positions * per_weight * cell
 
     rows = subcol_rows
     per_lane = plan.cols_per_lane
@@ -340,11 +395,18 @@ def estimate_array(
     gates_per_col = (SAMPLER_GATES * p.rails / max(1, per_lane)
                      + decoder_gates_per_col(rows)
                      + PRECHARGE_GATES_PER_RAIL * p.rails)
+    if per_lane > 1:
+        gates_per_col += COLUMN_MUX_GATES * p.rails
 
-    lanes = math.ceil(weights / (rows * per_lane)) if per_lane else m
+    if not plan.lanes:
+        lanes = 0
+    elif per_lane:
+        lanes = math.ceil(weights / (rows * per_lane))
+    else:
+        lanes = m
     _, acc_bits = _column_widths(n or rows * per_lane, k_bits)
     acc_bits += max(0, int(bits) - 1)
-    lane_gates = ACC_GATES_PER_BIT * acc_bits + p.multiplier_gates * int(bits) * k_bits
+    lane_gates = p.lane_gates or ACC_GATES_PER_BIT * acc_bits + p.multiplier_gates * int(bits) * k_bits
 
     gate_um2 = pdk.gate_equivalent_um2 * pdk.synth_calibration
     lane_um2 = lanes * lane_gates * gate_um2
@@ -355,6 +417,25 @@ def estimate_array(
         bitline_um2 = cell_cols * gates_per_col * gate_um2
         overhead_um2 = (cells_um2 + bitline_um2 + lane_um2) * pdk.array_overhead_frac
     return ArrayArea(cells_um2, bitline_um2, lane_um2, overhead_um2, lanes, acc_bits)
+
+
+def estimate_storage(
+    groups: list[WeightGroup], pdk: PDK, subcol_rows: int = 256, k_bits: int = 8,
+    cell_um2: float = 0.0, array_eff: float = 0.0, sram_bits: float = 0.0,
+) -> StorageAreaReport:
+    """Area to hardwire weight groups known only by count, at any precision,
+    with no model IR: the arrays of every group, any SRAM beside them, and
+    die overhead. Every group with lanes sets cols_per_lane. Covers weight
+    storage and its lanes, not the KV cache or the attention engine."""
+    for g in groups:
+        if g.plan.lanes and not g.plan.cols_per_lane:
+            raise ValueError(f"group {g.name} needs cols_per_lane")
+    arrays = [(g, estimate_array(g.weights, pdk, g.plan, subcol_rows=subcol_rows, k_bits=k_bits,
+                                 cell_um2=cell_um2, array_eff=array_eff)) for g in groups]
+    sram_um2 = sram_bits * pdk.sram_um2_per_bit
+    inner = sum(a.total_um2 for _, a in arrays) + sram_um2
+    die_overhead = inner * pdk.die_routing_overhead_frac
+    return StorageAreaReport(pdk.name, arrays, sram_um2, die_overhead, inner + die_overhead)
 
 
 def estimate_layer(
