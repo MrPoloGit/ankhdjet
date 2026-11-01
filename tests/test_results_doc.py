@@ -31,6 +31,6 @@ def test_coverage_table_flagship_row_matches_the_estimator(monkeypatch, capsys):
     published = int(re.search(r"\| (\d+) \|$", row).group(1))
     arch = parse_hf_config(FLAGSHIP_CONFIG, name="flagship")
     monkeypatch.setattr(report, "load_config", lambda repo: (build_ir_from_arch(arch), arch))
-    assert report.main(["--pdk", "asap7", "--repo-id", FLAGSHIP, "--subcol-rows", "256", "--kv-context", "4096"]) == 0
+    assert report.main(["--pdk", "asap7", "--repo-id", FLAGSHIP, "--subcol-rows", "256"]) == 0
     total = float(re.search(r"TOTAL\s+:\s+([\d.]+) mm", capsys.readouterr().out).group(1))
     assert round(total) == published

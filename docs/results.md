@@ -158,26 +158,27 @@ ternary-valued float, opt-in absmean for QAT master weights). Anything
 else is refused with a precise diagnosis, never silently quantized.
 Coverage is measured across five organizations' releases. Die area is
 `ankhdjet estimate -- --pdk asap7 --repo-id <checkpoint> --subcol-rows
-256 --kv-context 4096`, the estimator's minimum-area configuration at
-256 rows per bitline.
+256`, the estimator's minimum-area configuration at 256 rows per
+bitline with the KV cache sized at the model's own position limit.
 
-| Checkpoint | Storage | Fabric weights | Ingest evidence | ASAP7 die (mm2) |
-|---|---|---|---|---|
-| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 48 |
-| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | config-only (absmean opt-in applies) | 157 |
-| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | full decode (zero frac 0.297) | 124 |
-| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 172 |
-| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | full decode (zero frac 0.411) | 115 |
-| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 178 |
-| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | config-only | 199 |
-| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | config-only | 422 |
-| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | config-only | 474 |
-| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | config-only | 438 |
-| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | config-only | 462 |
-| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | full decode, streamed (zero frac 0.357) | 449 |
+| Checkpoint | Storage | Fabric weights | Position limit | Ingest evidence | ASAP7 die (mm2) |
+|---|---|---|---|---|---|
+| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | 2,048 | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 30 |
+| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | 2,048 | config-only (absmean opt-in applies) | 102 |
+| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | 8,192 | full decode (zero frac 0.297) | 179 |
+| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | 32,768 | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 766 |
+| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | 32,768 | full decode (zero frac 0.411) | 245 |
+| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | 4,096 | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 178 |
+| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | 32,768 | config-only | 372 |
+| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | 2,048 | config-only | 299 |
+| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | 2,048 | config-only | 338 |
+| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | 32,768 | config-only | 1034 |
+| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | 65,536 | config-only | 2104 |
+| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | 8,192 | full decode, streamed (zero frac 0.357) | 547 |
 
-Every release estimates inside one reticle-class ASAP7 die (~815
-mm2), the largest at 474 mm2. The refusal
+Ten of the twelve releases estimate inside one reticle-class ASAP7
+die (~815 mm2). Falcon3-7B and Ternary-Bonsai-8B exceed it, with most
+of their area in the KV cache their position limits require. The refusal
 posture is quantified by a cross-format experiment on the flagship:
 applying the absmean transform to the released bf16 master weights
 reproduces 98.47% of the packed release's ternary values (31.9 M of
