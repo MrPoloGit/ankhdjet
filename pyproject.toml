@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ankhdjet"
-version = "0.1.0"
-description = "Compiler that hardwires ternary BitNet weights into mask-programmed compute-in-ROM silicon on open PDKs"
+version = "0.1.1"
+description = "Compiler that hardwires neural networks, primarily LLMs, into mask-programmed compute-in-ROM silicon"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"

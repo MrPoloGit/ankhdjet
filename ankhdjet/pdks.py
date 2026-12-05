@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -32,6 +32,7 @@ import yaml
 from ankhdjet.estimate.throughput_calibration import pdk_data_root
 
 PACK_MANIFEST = "pack.yaml"
+PRECISIONS = "precisions.yaml"
 ENTRY_POINT_GROUP = "ankhdjet.pdks"
 TIERS = ("estimate", "abstracts", "physical")
 
@@ -61,6 +62,10 @@ class Pack:
     def estimator_files(self) -> list[Path]:
         d = self.root / "estimators"
         return sorted(d.glob("*.yaml")) if d.is_dir() else []
+
+    def precisions_file(self) -> Path | None:
+        p = self.root / PRECISIONS
+        return p if p.exists() else None
 
     def abstracts_file(self) -> Path | None:
         p = self.root / "abstracts.yaml"
@@ -120,7 +125,7 @@ def descriptor_files() -> list[Path]:
                 seen.add(r)
                 out.append(f)
     for f in sorted(pdk_data_root().glob("*.yaml")):
-        if f.name.startswith("calibrat"):
+        if f.name.startswith("calibrat") or f.name == PRECISIONS:
             continue
         r = f.resolve()
         if r not in seen:
@@ -130,19 +135,38 @@ def descriptor_files() -> list[Path]:
 
 
 def discover_pdks() -> dict:
-    """All estimator descriptors by name (ankhdjet.estimate.area_model.PDK)."""
+    """All estimator descriptors by name (ankhdjet.estimate.area_model.PDK).
+    A restricted pack's descriptors carry its flag."""
     from ankhdjet.estimate.area_model import PDK
+    restricted = {f.resolve() for pack in discover_packs().values() if pack.restricted
+                  for f in pack.estimator_files()}
     out: dict = {}
     for yml in descriptor_files():
         try:
-            p = PDK.from_yaml(yml)
-            out.setdefault(p.name, p)
+            loaded = [PDK.from_yaml(yml)]
         except Exception:
             try:
-                for p in PDK.all_from_yaml(yml):
-                    out.setdefault(p.name, p)
+                loaded = PDK.all_from_yaml(yml)
             except Exception:
                 continue
+        for p in loaded:
+            p.restricted = yml.resolve() in restricted
+            out.setdefault(p.name, p)
+    return out
+
+
+def discover_precisions() -> dict:
+    """All weight formats by name (ankhdjet.estimate.area_model.Precision),
+    in discovery precedence. A restricted pack's formats carry its flag."""
+    from ankhdjet.estimate.area_model import Precision
+    out: dict = {}
+    for pack in discover_packs().values():
+        f = pack.precisions_file()
+        if f is not None:
+            for p in Precision.all_from_yaml(f):
+                out.setdefault(p.name, replace(p, restricted=pack.restricted))
+    for p in Precision.all_from_yaml(pdk_data_root() / PRECISIONS):
+        out.setdefault(p.name, p)
     return out
 
 
@@ -219,6 +243,13 @@ def validate_pack(name: str) -> list[str]:
                         issues.append(f"{yml.name}: no descriptors")
                 except Exception as e:
                     issues.append(f"{yml.name}: does not load ({e})")
+        precisions = pack.precisions_file()
+        if precisions is not None:
+            from ankhdjet.estimate.area_model import Precision
+            try:
+                Precision.all_from_yaml(precisions)
+            except Exception as e:
+                issues.append(f"{precisions.name}: does not load ({e})")
 
     if "abstracts" in pack.tiers:
         issues += _validate_abstracts(pack)

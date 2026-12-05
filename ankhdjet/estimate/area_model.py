@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -37,6 +38,10 @@ class PDK:
     clock_mhz: float
     vdd_v: float
     synth_calibration: float = 1.0       # multiplier on per-gate area
+    # A compact published ROM cell, independent of the verified bitcell above,
+    # for one stored bit (0 = none for this node).
+    rom_bit_um2: float = 0.0
+    restricted: bool = False             # came from a restricted pack
     # Clock-tree skew derating: effective_fmax = clock_mhz / (1 + alpha*sqrt(area)).
     # alpha=0 means the YAML clock is taken as-is. The relevant area for
     # the sqrt is the synchronous DOMAIN area, not the full die — see
@@ -78,6 +83,101 @@ class PDK:
         return [cls(**d) for d in items]
 
 
+@dataclass(frozen=True)
+class Precision:
+    """One weight format as the area model sees it. Formats are data
+    (precisions.yaml), so the model names none of them."""
+    name: str
+    rails: int = 1                  # bitlines per cell column
+    cells_per_weight: float = 0.0   # 0 = one cell per stored bit
+    cell: str = "bitcell_um2"       # the PDK field holding this format's cell
+    bits: float = 0.0               # stored bits per weight, 0 = set per array
+    multiplier_gates: float = 0.0   # lane gates per weight bit x activation bit
+    lane_gates: float = 0.0         # a fixed lane, 0 = accumulator + multiplier
+    restricted: bool = False        # came from a restricted pack
+
+    @classmethod
+    def all_from_yaml(cls, path: str | Path) -> list["Precision"]:
+        return [cls(**d) for d in yaml.safe_load(Path(path).read_text())]
+
+
+@lru_cache(maxsize=1)
+def compile_precision() -> Precision:
+    """The format the compile path takes, the area model's default."""
+    from ankhdjet.estimate.throughput_calibration import pdk_data_root
+    return next(p for p in Precision.all_from_yaml(pdk_data_root() / "precisions.yaml")
+                if p.name == "ternary")
+
+
+@dataclass(frozen=True)
+class ArrayPlan:
+    """How one weight array is built: its format, its stored bits when the
+    format leaves them open, and how lanes share its columns."""
+    precision: Precision
+    bits: float = 0.0
+    cols_per_lane: int = 0          # M, 0 = one lane per output, every bitline sampled
+    lanes: bool = True              # False = a lookup table, read with no lanes
+    requantize: bool = True         # False = no requantizers of its own
+
+
+@dataclass
+class ArrayArea:
+    cells_um2: float
+    bitline_um2: float              # samplers, decoder, precharge, column mux
+    lane_um2: float
+    overhead_um2: float
+    lanes: int
+    acc_bits: int
+
+    @property
+    def total_um2(self) -> float:
+        return self.cells_um2 + self.bitline_um2 + self.lane_um2 + self.overhead_um2
+
+
+@dataclass(frozen=True)
+class WeightGroup:
+    """Weights built the same way, the unit of a storage estimate."""
+    name: str
+    weights: int
+    plan: ArrayPlan
+
+
+@dataclass
+class StorageAreaReport:
+    pdk_name: str
+    groups: list[tuple[WeightGroup, ArrayArea]]
+    sram_um2: float
+    die_overhead_um2: float
+    total_um2: float
+
+    def _sum(self, field_name: str) -> float:
+        return sum(getattr(a, field_name) for _, a in self.groups)
+
+    @property
+    def cells_um2(self) -> float:
+        return self._sum("cells_um2")
+
+    @property
+    def bitline_um2(self) -> float:
+        return self._sum("bitline_um2")
+
+    @property
+    def lane_um2(self) -> float:
+        return self._sum("lane_um2")
+
+    @property
+    def array_overhead_um2(self) -> float:
+        return self._sum("overhead_um2")
+
+    @property
+    def lanes(self) -> int:
+        return sum(a.lanes for _, a in self.groups)
+
+    @property
+    def total_mm2(self) -> float:
+        return self.total_um2 / 1_000_000.0
+
+
 @dataclass
 class LayerAreaReport:
     name: str
@@ -89,6 +189,9 @@ class LayerAreaReport:
     total_um2: float
     active_cells: int
     total_positions: int
+    bitline_um2: float = 0.0
+    lane_um2: float = 0.0
+    acc_bits: int = 0
 
     @property
     def cell_density_mbits_per_mm2(self) -> float:
@@ -123,6 +226,10 @@ class PipelineAreaReport:
     clock_domain_area_mm2: float = 0.0  # 0 = single-domain; else tile area for sqrt
     off_fabric_params: int = 0      # params excluded from the ternary fabric
     off_fabric_layers: tuple = ()   # their names (e.g. a bf16-tied lm_head)
+    bitline_um2: float = 0.0        # the peripherals subtotal, split
+    lane_um2: float = 0.0
+    requant_um2: float = 0.0
+    array_overhead_um2: float = 0.0
 
     @property
     def total_mm2(self) -> float:
@@ -240,11 +347,108 @@ def attention_lanes_from_area(pdk: PDK, area_mm2: float,
     return max(1, int(area_um2 / per_lane_um2))
 
 
+# The NOR-array periphery, in gate equivalents. The sampler is a clocked
+# full-swing capture (flop + input buffer), anchored to the measured sampler32
+# synthesis: 1,081 um^2 / 32 bitlines / 5.0 um^2 per gate at SKY130.
+SAMPLER_GATES = 6.8
+PRECHARGE_GATES_PER_RAIL = 5
+COLUMN_MUX_GATES = 5.6              # per bitline, standard-cell tree (tools/asap7_calibrate.py)
+ACC_GATES_PER_BIT = 40              # flops + adder of a lane's accumulator
+# A wordline spans its macro, so one decoder and driver bank serves all of the
+# macro's columns. A row costs about 5.5 gates of decoder (tools/asap7_calibrate.py)
+# and a 4.5 gate driver (asap7 BUFx4).
+ROW_GATES = 10
+MACRO_COLS = 256                    # the emitted macro's columns
+
+
+def decoder_gates_per_col(subcol_rows: int) -> float:
+    return subcol_rows * ROW_GATES / MACRO_COLS
+
+
+def estimate_array(
+    weights: int, pdk: PDK, plan: ArrayPlan, n: int = 0, m: int = 0,
+    subcol_rows: int = 64, k_bits: int = 8, biroma: bool = False,
+    cell_um2: float = 0.0, array_eff: float = 0.0,
+) -> ArrayArea:
+    """Area of one weight array of any format: its cells, the periphery on
+    its bitlines, and its accumulate lanes.
+
+    n and m are the array's rows and output columns, when known. Without
+    them, a plan sets cols_per_lane and the array is sized from `weights`.
+    cell_um2 overrides the format's cell, and array_eff replaces the counted
+    bitline periphery and array overhead with a macro efficiency.
+
+    NOR-array family counting convention (precedent: WO2025217724A1, BitROM):
+    a transistor is laid out at EVERY position; zero weights customize via-1
+    to leave the drain floating, but the transistor footprint is still there
+    for layout regularity. So cell area scales with the position count, not
+    with nonzero count. Sparsity savings come from via mask cost, not cells.
+    """
+    p = plan.precision
+    bits = plan.bits or p.bits
+    per_weight = p.cells_per_weight or bits
+    positions = (weights + 1) // 2 if biroma else weights
+    cell = cell_um2 or getattr(pdk, p.cell)
+    if cell <= 0:
+        raise ValueError(f"{pdk.name} has no {p.cell} figure for {p.name} weights, pass a cell area")
+    cells_um2 = positions * per_weight * cell
+
+    rows = subcol_rows
+    per_lane = plan.cols_per_lane
+    cell_cols = m * max(1, math.ceil(n * per_weight / rows)) if n and m \
+        else max(1, math.ceil(weights * per_weight / rows))
+    gates_per_col = (SAMPLER_GATES * p.rails / max(1, per_lane)
+                     + decoder_gates_per_col(rows)
+                     + PRECHARGE_GATES_PER_RAIL * p.rails)
+    if per_lane > 1:
+        gates_per_col += COLUMN_MUX_GATES * p.rails
+
+    if not plan.lanes:
+        lanes = 0
+    elif per_lane:
+        lanes = math.ceil(weights / (rows * per_lane))
+    else:
+        lanes = m
+    _, acc_bits = _column_widths(n or rows * per_lane, k_bits)
+    acc_bits += max(0, int(bits) - 1)
+    lane_gates = p.lane_gates or ACC_GATES_PER_BIT * acc_bits + p.multiplier_gates * int(bits) * k_bits
+
+    gate_um2 = pdk.gate_equivalent_um2 * pdk.synth_calibration
+    lane_um2 = lanes * lane_gates * gate_um2
+    if array_eff:
+        bitline_um2 = cells_um2 * (1.0 / array_eff - 1.0)
+        overhead_um2 = 0.0
+    else:
+        bitline_um2 = cell_cols * gates_per_col * gate_um2
+        overhead_um2 = (cells_um2 + bitline_um2 + lane_um2) * pdk.array_overhead_frac
+    return ArrayArea(cells_um2, bitline_um2, lane_um2, overhead_um2, lanes, acc_bits)
+
+
+def estimate_storage(
+    groups: list[WeightGroup], pdk: PDK, subcol_rows: int = 256, k_bits: int = 8,
+    cell_um2: float = 0.0, array_eff: float = 0.0, sram_bits: float = 0.0,
+) -> StorageAreaReport:
+    """Area to hardwire weight groups known only by count, at any precision,
+    with no model IR: the arrays of every group, any SRAM beside them, and
+    die overhead. Every group with lanes sets cols_per_lane. Covers weight
+    storage and its lanes, not the KV cache or the attention engine."""
+    for g in groups:
+        if g.plan.lanes and not g.plan.cols_per_lane:
+            raise ValueError(f"group {g.name} needs cols_per_lane")
+    arrays = [(g, estimate_array(g.weights, pdk, g.plan, subcol_rows=subcol_rows, k_bits=k_bits,
+                                 cell_um2=cell_um2, array_eff=array_eff)) for g in groups]
+    sram_um2 = sram_bits * pdk.sram_um2_per_bit
+    inner = sum(a.total_um2 for _, a in arrays) + sram_um2
+    die_overhead = inner * pdk.die_routing_overhead_frac
+    return StorageAreaReport(pdk.name, arrays, sram_um2, die_overhead, inner + die_overhead)
+
+
 def estimate_layer(
     layer, pdk: PDK, tile_cols: int = 1,
     bit_parallel: bool = False, k_bits: int = 8,
     nor_array: bool = True, subcol_rows: int = 64,
-    biroma: bool = False, readout: str = "analog",
+    biroma: bool = False, plan: ArrayPlan | None = None,
+    cell_um2: float = 0.0, array_eff: float = 0.0,
 ) -> LayerAreaReport:
     """Area for one compiled cirom_column array.
 
@@ -260,27 +464,33 @@ def estimate_layer(
             wrapper area is unchanged. Viable only in the 28-65 nm
             window (NO-GO at 130 nm); the tools gate it there. Compiler
             reference: ankhdjet/reference_biroma.ternary_matmul_biroma.
-        readout: NOR-array readout tier. "analog" = per-sub-column
-            clocked StrongARM comparator pairs (the analog tier;
-            matches the published SKY130 anchors). "digital" = clocked
-            full-swing bitline samplers (capture flop + input buffer;
-            the default tier), anchored to the measured
-            sampler32 synthesis: 1,081 um^2 / 32 bitlines / 5.0 um^2
-            per gate = ~6.8 gate equivalents per bitline at SKY130.
+        plan: how to build the array, the compile format by default.
+        cell_um2, array_eff: see estimate_array.
     """
     W = layer.weights["weight"]
-    if W.scheme != QuantScheme.TERNARY:
-        raise ValueError(f"area model only supports ternary (got {W.scheme})")
+    if plan is None:
+        if W.scheme != QuantScheme.TERNARY:
+            raise ValueError(f"the default plan takes ternary weights (got {W.scheme})")
+        plan = ArrayPlan(compile_precision())
 
     n = layer.input_dim
     m = layer.output_dim
 
-    # NOR-array family counting convention (precedent: WO2025217724A1, BitROM): a transistor
-    # is laid out at EVERY position; zero weights customize via-1 to
-    # leave the drain floating, but the transistor footprint is still
-    # there for layout regularity. So cell area scales with N*M, not
-    # with nonzero count. Sparsity savings come from via mask cost, not
-    # cell count.
+    if nor_array:
+        a = estimate_array(n * m, pdk, plan, n=n, m=m, subcol_rows=subcol_rows,
+                           k_bits=k_bits, biroma=biroma, cell_um2=cell_um2,
+                           array_eff=array_eff)
+        return LayerAreaReport(
+            name=layer.name, input_dim=n, output_dim=m,
+            cells_um2=a.cells_um2,
+            popcount_um2=a.bitline_um2 + a.lane_um2,
+            array_overhead_um2=a.overhead_um2,
+            total_um2=a.total_um2,
+            active_cells=int(W.num_nonzero),
+            total_positions=n * m,
+            bitline_um2=a.bitline_um2, lane_um2=a.lane_um2, acc_bits=a.acc_bits,
+        )
+
     n_cells = (n * m + 1) // 2 if biroma else n * m
     cells_um2 = n_cells * pdk.bitcell_um2
 
@@ -305,37 +515,10 @@ def estimate_layer(
         popcount_gates_total *= k_bits
         acc_gates_total *= k_bits
 
-    if nor_array:
-        # NOR-array peripheral, per readout tier. Both tiers share the
-        # row decoder, precharge drivers, and per-column accumulator;
-        # they differ in what sits on the bitline pair:
-        #   analog:  clocked StrongARM comparator pair (~80 gates each,
-        #            gate-equivalent proxy for the custom sense band)
-        #   digital: full-swing sampler per bitline (capture flop +
-        #            input buffer, ~6.8 gates measured: sampler32
-        #            synthesis 1,081 um^2 for 32 bitlines at SKY130)
-        # No popcount tree (per-cell digital outputs aren't feasible at 1T).
-        if readout not in ("analog", "digital"):
-            raise ValueError(f"unknown readout tier {readout!r}")
-        n_sub = max(1, (n + subcol_rows - 1) // subcol_rows)
-        if readout == "digital":
-            bitline_gates_per_subcol = 6.8 * 2   # one sampler per BL+/BL-
-        else:
-            bitline_gates_per_subcol = 80 * 2    # one comparator per BL+/BL-
-        decoder_gates_per_subcol = max(1, math.ceil(math.log2(subcol_rows + 1))) * 4
-        precharge_gates_per_subcol = 10
-        per_col_periph_gates = (
-            n_sub * (bitline_gates_per_subcol + decoder_gates_per_subcol
-                      + precharge_gates_per_subcol) + acc_gates_per_col
-        )
-        popcount_um2 = (
-            m * per_col_periph_gates * pdk.gate_equivalent_um2 * pdk.synth_calibration
-        )
-    else:
-        popcount_um2 = (
-            (popcount_gates_total + acc_gates_total)
-            * pdk.gate_equivalent_um2 * pdk.synth_calibration
-        )
+    popcount_um2 = (
+        (popcount_gates_total + acc_gates_total)
+        * pdk.gate_equivalent_um2 * pdk.synth_calibration
+    )
 
     array_overhead_um2 = (cells_um2 + popcount_um2) * pdk.array_overhead_frac
     total_um2 = cells_um2 + popcount_um2 + array_overhead_um2
@@ -350,6 +533,7 @@ def estimate_layer(
         total_um2=total_um2,
         active_cells=int(W.num_nonzero),
         total_positions=n * m,
+        acc_bits=wacc,
     )
 
 
@@ -391,6 +575,10 @@ def estimate_pipeline(
     biroma: bool = False,
     off_fabric_layers: tuple[str, ...] = (),
     state_bytes: int = 0,
+    plan: ArrayPlan | None = None,
+    plans: dict[str, ArrayPlan] | None = None,
+    cell_um2: float = 0.0,
+    array_eff: float = 0.0,
 ) -> PipelineAreaReport:
     """Full pipeline area breakdown.
 
@@ -413,7 +601,17 @@ def estimate_pipeline(
         state_bytes: per-stream state that does not grow with the context
             (the recurrent state of linear-attention blocks), kept in the
             same SRAM as the KV cache.
+        plan: how to build every array, the compile format by default.
+        plans: per-layer plans by layer name, ahead of `plan`.
+        cell_um2, array_eff: see estimate_array.
     """
+    def plan_of(layer) -> ArrayPlan | None:
+        return (plans or {}).get(layer.name, plan)
+
+    def requantizes(layer) -> bool:
+        p = plan_of(layer)
+        return p is None or p.requantize
+
     fabric_layers = [l for l in model.layers if l.name not in off_fabric_layers]
     off_fabric_params = sum(
         l.input_dim * l.output_dim
@@ -424,14 +622,13 @@ def estimate_pipeline(
         bit_parallel=cfg.bit_parallel, k_bits=cfg.k_bits,
         nor_array=getattr(cfg, "nor_array", True),
         subcol_rows=getattr(cfg, "subcol_rows", 64),
-        biroma=biroma,
-        readout=getattr(cfg, "readout", "analog"),
+        biroma=biroma, plan=plan_of(l), cell_um2=cell_um2, array_eff=array_eff,
     ) for l in fabric_layers]
     include_ser = (tile_cols == 1)  # serializer only needed in per-column mode
     between_reports = [
         estimate_between(i, fabric_layers[i].output_dim, pdk,
                          include_serializer=include_ser)
-        for i in range(len(fabric_layers) - 1)
+        for i in range(len(fabric_layers) - 1) if requantizes(fabric_layers[i])
     ]
 
     cells_total = sum(lr.cells_um2 for lr in layer_reports)
@@ -448,8 +645,9 @@ def estimate_pipeline(
         # between_layer can drive a clean activation into the next stage.
         flops_per_gate = 8.0
         for l, lr in zip(fabric_layers, layer_reports):
-            _, wacc = _column_widths(l.input_dim, cfg.k_bits)
-            flops = wacc * l.output_dim
+            if not requantizes(l):
+                continue
+            flops = lr.acc_bits * l.output_dim
             pipeline_reg_um2 += (
                 flops * flops_per_gate * pdk.gate_equivalent_um2
                 * pdk.synth_calibration
@@ -469,7 +667,13 @@ def estimate_pipeline(
         sub = max(1, cfg.subcol_rows)
         for l in fabric_layers:
             n_rows = max(1, l.input_dim)
-            per_layer.append(serial_factor * min(n_rows, sub))
+            p = plan_of(l)
+            if p is not None and p.cols_per_lane:
+                # a lane with a multiplier takes the whole activation in a clock
+                word = p.precision.multiplier_gates or p.precision.lane_gates
+                per_layer.append((1 if word else serial_factor) * sub * p.cols_per_lane)
+            else:
+                per_layer.append(serial_factor * min(n_rows, sub))
     else:
         for l in fabric_layers:
             cols_per_tile = min(l.output_dim, tile_cols) if tile_cols > 0 else l.output_dim
@@ -557,4 +761,8 @@ def estimate_pipeline(
                                else derived_domain_mm2),
         off_fabric_params=off_fabric_params,
         off_fabric_layers=tuple(off_fabric_layers),
+        bitline_um2=sum(lr.bitline_um2 for lr in layer_reports),
+        lane_um2=sum(lr.lane_um2 for lr in layer_reports),
+        requant_um2=between_total + pipeline_reg_um2,
+        array_overhead_um2=sum(lr.array_overhead_um2 for lr in layer_reports),
     )

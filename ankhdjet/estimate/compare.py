@@ -27,12 +27,13 @@ from ankhdjet.pdks import discover_pdks
 
 
 BIROMA_WINDOW_NM = (28.0, 65.0)  # viability window per the BiROMA investigation
+DEMO_KV_CONTEXT = 512
 
 
 def biroma_applies(pdk: PDK, requested: bool) -> bool:
     """BiROMA encoding only inside its 28-65 nm viability window (NO-GO
-    at 130 nm per the investigation record; below 28 nm the analog tier
-    itself ends). Outside the window the request is ignored per node."""
+    at 130 nm per the investigation record). Outside the window the
+    request is ignored per node."""
     if not requested:
         return False
     lo, hi = BIROMA_WINDOW_NM
@@ -45,7 +46,7 @@ def biroma_applies(pdk: PDK, requested: bool) -> bool:
 
 def compile_for_pdk(pdk: PDK, model, arch, kv_context: int,
                      die_budget_mm2: float, cal: dict,
-                     biroma: bool = False, readout: str = "analog") -> dict | None:
+                     biroma: bool = False) -> dict | None:
     biroma = biroma_applies(pdk, biroma)
     kv_bytes_per_tok = (
         arch.n_full_attention_layers * arch.num_key_value_heads * 2 * arch.head_dim
@@ -55,7 +56,7 @@ def compile_for_pdk(pdk: PDK, model, arch, kv_context: int,
 
     chosen_tc = None
     for tc in [16, 32, 64, 128, 256, 512, 1024, 2048]:
-        cfg = PipelineConfig(k_bits=8, tile_cols=tc, pipelined=True, readout=readout)
+        cfg = PipelineConfig(k_bits=8, tile_cols=tc, pipelined=True)
         r = estimate_pipeline(
             model, cfg, p_mid,
             kv_context_tokens=kv_context, kv_bytes_per_token=kv_bytes_per_tok,
@@ -70,7 +71,7 @@ def compile_for_pdk(pdk: PDK, model, arch, kv_context: int,
     if chosen_tc is None:
         return None
 
-    cfg = PipelineConfig(k_bits=8, tile_cols=chosen_tc, pipelined=True, readout=readout)
+    cfg = PipelineConfig(k_bits=8, tile_cols=chosen_tc, pipelined=True)
     rs = []
     for b in ("low", "mid", "high"):
         rs.append(estimate_pipeline(
@@ -106,12 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo-id", default=None,
                     help="HF repo to load; if omitted, uses a synthetic "
                          "20M-param BitNet that fits all three open PDKs")
-    ap.add_argument("--kv-context", type=int, default=512)
+    ap.add_argument("--kv-context", type=int, default=0,
+                    help="KV cache size in tokens, a checkpoint's position limit "
+                         f"by default, {DEMO_KV_CONTEXT} on the synthetic shape")
     ap.add_argument("--die-budget-mm2", type=float, default=815.0)
-    ap.add_argument("--readout", choices=["analog", "digital"], default="digital",
-                    help="NOR-array readout tier to model: analog StrongARM "
-                         "comparators (published anchors) or digital "
-                         "full-swing samplers (the default tier).")
     ap.add_argument("--biroma", action="store_true",
                     help="Model BiROMA 2-weights-per-1T-cell encoding "
                          "(halves cell-array area). Applies only inside its "
@@ -125,7 +124,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.repo_id:
         print(f"Loading {args.repo_id} ...")
         model, arch = load_config(args.repo_id)
+        kv_context = args.kv_context or arch.max_position_embeddings
     else:
+        kv_context = args.kv_context or DEMO_KV_CONTEXT
         from ankhdjet.frontend.hf import TransformerArch, build_ir_from_arch
         arch = TransformerArch(
             hidden_size=512, num_hidden_layers=8, num_attention_heads=8,
@@ -140,16 +141,15 @@ def main(argv: list[str] | None = None) -> int:
           f"{arch.num_hidden_layers} blocks, hidden={arch.hidden_size}, "
           f"head_dim={arch.head_dim}, n_heads={arch.num_attention_heads} "
           f"(KV {arch.num_key_value_heads})")
-    print(f"Die budget: {args.die_budget_mm2:.0f} mm^2  KV context: {args.kv_context} tokens\n")
+    print(f"Die budget: {args.die_budget_mm2:.0f} mm^2  KV context: {kv_context} tokens\n")
 
     results = []
     for name in COMPARE_PDKS:
         if name not in pdks:
             print(f"[skip] {name}: not in pdk/*.yaml")
             continue
-        r = compile_for_pdk(pdks[name], model, arch, args.kv_context,
-                            args.die_budget_mm2, cal, biroma=args.biroma,
-                            readout=args.readout)
+        r = compile_for_pdk(pdks[name], model, arch, kv_context,
+                            args.die_budget_mm2, cal, biroma=args.biroma)
         if r is None:
             print(f"[over] {name}: model does not fit die budget")
             continue
