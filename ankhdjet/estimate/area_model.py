@@ -103,10 +103,25 @@ class Precision:
 
 @lru_cache(maxsize=1)
 def compile_precision() -> Precision:
-    """The format the compile path takes, the area model's default."""
+    """The format the compile path takes, the area model's default. Also
+    the correct cell/array format for a BINARY layer's mask-programmed
+    sign (same 1T, two-rail bitcell as ternary -- see
+    docs/binary_and_matmulfree_investigation.md), since only the
+    periphery differs between the two schemes, not the cell."""
     from ankhdjet.estimate.throughput_calibration import pdk_data_root
     return next(p for p in Precision.all_from_yaml(pdk_data_root() / "precisions.yaml")
                 if p.name == "ternary")
+
+
+@lru_cache(maxsize=1)
+def _multibit_precision() -> Precision:
+    """The plain multiply-accumulate primitive (multiplier_gates, fit by
+    tools/asap7_calibrate.py), reused to cost the input-axis binary
+    case's two shared act*scale/act*bias multiplies -- see
+    _estimate_input_axis_layer."""
+    from ankhdjet.estimate.throughput_calibration import pdk_data_root
+    return next(p for p in Precision.all_from_yaml(pdk_data_root() / "precisions.yaml")
+                if p.name == "multibit")
 
 
 @dataclass(frozen=True)
@@ -469,26 +484,46 @@ def estimate_layer(
     """
     W = layer.weights["weight"]
     if plan is None:
-        if W.scheme != QuantScheme.TERNARY:
-            raise ValueError(f"the default plan takes ternary weights (got {W.scheme})")
+        if W.scheme not in (QuantScheme.TERNARY, QuantScheme.BINARY):
+            raise ValueError(f"the default plan takes ternary or binary weights (got {W.scheme})")
         plan = ArrayPlan(compile_precision())
 
     n = layer.input_dim
     m = layer.output_dim
 
+    if W.scheme == QuantScheme.BINARY and W.scale_axis == "input":
+        # FBI-LLM's real released ("column") convention has no popcount
+        # tree to reuse at all -- see _estimate_input_axis_layer and
+        # docs/binary_and_matmulfree_investigation.md.
+        return _estimate_input_axis_layer(layer, pdk, k_bits=k_bits, cell_um2=cell_um2)
+
     if nor_array:
         a = estimate_array(n * m, pdk, plan, n=n, m=m, subcol_rows=subcol_rows,
                            k_bits=k_bits, biroma=biroma, cell_um2=cell_um2,
                            array_eff=array_eff)
+        lane_um2 = a.lane_um2
+        if W.scheme == QuantScheme.BINARY:
+            # The row-granularity affine-binary case (scale_axis="output")
+            # reuses cirom_nor_tile completely unmodified for the hit
+            # count, plus one array-wide accumulator shared across every
+            # column -- cirom_act_total_beh -- paid once per layer, not
+            # once per lane (see rtl/column/cirom_act_total_beh.sv and
+            # docs/binary_and_matmulfree_investigation.md).
+            gate_um2 = pdk.gate_equivalent_um2 * pdk.synth_calibration
+            lane_um2 += ACC_GATES_PER_BIT * a.acc_bits * gate_um2
+        popcount_um2 = a.bitline_um2 + lane_um2
+        overhead_um2 = (0.0 if array_eff else
+                        (a.cells_um2 + popcount_um2) * pdk.array_overhead_frac)
+        total_um2 = a.cells_um2 + popcount_um2 + overhead_um2
         return LayerAreaReport(
             name=layer.name, input_dim=n, output_dim=m,
             cells_um2=a.cells_um2,
-            popcount_um2=a.bitline_um2 + a.lane_um2,
-            array_overhead_um2=a.overhead_um2,
-            total_um2=a.total_um2,
+            popcount_um2=popcount_um2,
+            array_overhead_um2=overhead_um2,
+            total_um2=total_um2,
             active_cells=int(W.num_nonzero),
             total_positions=n * m,
-            bitline_um2=a.bitline_um2, lane_um2=a.lane_um2, acc_bits=a.acc_bits,
+            bitline_um2=a.bitline_um2, lane_um2=lane_um2, acc_bits=a.acc_bits,
         )
 
     n_cells = (n * m + 1) // 2 if biroma else n * m
@@ -537,15 +572,83 @@ def estimate_layer(
     )
 
 
+def _estimate_input_axis_layer(
+    layer, pdk: PDK, k_bits: int = 8, cell_um2: float = 0.0,
+) -> LayerAreaReport:
+    """Area for one input-axis affine-binary layer: FBI-LLM's actual
+    released ("column") convention, scale_axis="input" (see
+    docs/binary_and_matmulfree_investigation.md and the reference RTL,
+    rtl/column/cirom_input_axis_affine_beh.sv).
+
+    This axis cannot reuse cirom_nor_tile's bit-serial AND-based hit
+    count: the per-row quantity being accumulated is a real signed
+    product (act*scale), not a single activation bit, so there is no
+    popcount tree here at all. Cell storage is unchanged (the sign is
+    still a mask-programmed 1T cell, same density as the ternary/
+    output-axis case -- only the periphery differs):
+
+    - two multiplies, shared across the whole array (not per column):
+      act*scale_q and act*bias_q, each SCALE_W x k_bits. Costed with
+      the same calibrated plain-multiply-accumulate primitive as the
+      "multibit" precision (tools/asap7_calibrate.py), since both are
+      ordinary signed multipliers.
+    - one WACC-wide adder per output column (the running `hit[c]`
+      accumulate) plus one more for the shared `bias_acc`.
+    - one per-column `requantize` at unit scale, folded in here
+      because `emit_layer_input_axis_affine`'s module already contains
+      it -- no separate between_layer stage follows this layer (see
+      `emit_pipeline_input_axis`), so estimate_pipeline must not add
+      one either.
+    """
+    W = layer.weights["weight"]
+    n = layer.input_dim
+    m = layer.output_dim
+    cell = cell_um2 or pdk.bitcell_um2
+    cells_um2 = n * m * cell
+
+    # Matches emit_layer_input_axis_affine's WACC sizing exactly.
+    wacc = max(32, int(math.ceil(math.log2(n * (1 << k_bits) * 4096 + 1))) + 2)
+    scale_w = 16   # Q8.8, same convention as quantize_q88/requantize.sv
+
+    gate_um2 = pdk.gate_equivalent_um2 * pdk.synth_calibration
+    mult_gates = _multibit_precision().multiplier_gates
+    shared_mult_um2 = 2 * mult_gates * scale_w * k_bits * gate_um2
+    adder_um2 = (m + 1) * ACC_GATES_PER_BIT * wacc * gate_um2
+    combine_um2 = m * pdk.between_layer_gates_per_channel * gate_um2
+
+    popcount_um2 = shared_mult_um2 + adder_um2 + combine_um2
+    array_overhead_um2 = (cells_um2 + popcount_um2) * pdk.array_overhead_frac
+    total_um2 = cells_um2 + popcount_um2 + array_overhead_um2
+
+    return LayerAreaReport(
+        name=layer.name, input_dim=n, output_dim=m,
+        cells_um2=cells_um2,
+        popcount_um2=popcount_um2,
+        array_overhead_um2=array_overhead_um2,
+        total_um2=total_um2,
+        active_cells=int(W.num_nonzero),
+        total_positions=n * m,
+        lane_um2=adder_um2 + shared_mult_um2,
+        acc_bits=wacc,
+    )
+
+
 def estimate_between(
     idx: int, channels: int, pdk: PDK, include_serializer: bool = True,
+    affine: bool = False,
 ) -> BetweenLayerReport:
     """Per-between-layer area. In tiled mode, the serializer is unnecessary
     (between_layer output feeds the next layer's parallel act_flat input
     directly). In per-column mode, the serializer is needed to convert the
     parallel K-bit activations back to a bit-serial stream for the next
-    layer's wl input."""
-    req_gates = channels * pdk.between_layer_gates_per_channel
+    layer's wl input.
+
+    affine: True for the row-granularity affine-binary case
+    (requantize_affine.sv, scale_axis="output"), whose per-channel
+    combine needs two constant multiplies -- hit*scale + act_total*bias
+    -- instead of requantize.sv's one (see
+    docs/binary_and_matmulfree_investigation.md)."""
+    req_gates = channels * pdk.between_layer_gates_per_channel * (2 if affine else 1)
     req_um2 = req_gates * pdk.gate_equivalent_um2 * pdk.synth_calibration
 
     ser_um2 = 0.0
@@ -625,11 +728,20 @@ def estimate_pipeline(
         biroma=biroma, plan=plan_of(l), cell_um2=cell_um2, array_eff=array_eff,
     ) for l in fabric_layers]
     include_ser = (tile_cols == 1)  # serializer only needed in per-column mode
-    between_reports = [
-        estimate_between(i, fabric_layers[i].output_dim, pdk,
-                         include_serializer=include_ser)
-        for i in range(len(fabric_layers) - 1) if requantizes(fabric_layers[i])
-    ]
+    between_reports = []
+    for i in range(len(fabric_layers) - 1):
+        if not requantizes(fabric_layers[i]):
+            continue
+        W_i = fabric_layers[i].weights["weight"]
+        if W_i.scheme == QuantScheme.BINARY and W_i.scale_axis == "input":
+            # emit_layer_input_axis_affine already folds its own per-column
+            # requantize in (see _estimate_input_axis_layer) -- no separate
+            # between_layer stage follows it.
+            continue
+        affine = W_i.scheme == QuantScheme.BINARY and W_i.scale_axis == "output"
+        between_reports.append(estimate_between(
+            i, fabric_layers[i].output_dim, pdk,
+            include_serializer=include_ser, affine=affine))
 
     cells_total = sum(lr.cells_um2 for lr in layer_reports)
     layer_periph = sum(
@@ -667,6 +779,15 @@ def estimate_pipeline(
         sub = max(1, cfg.subcol_rows)
         for l in fabric_layers:
             n_rows = max(1, l.input_dim)
+            W_l = l.weights["weight"]
+            if W_l.scheme == QuantScheme.BINARY and W_l.scale_axis == "input":
+                # cirom_input_axis_affine_beh sweeps one row per cycle: not
+                # bit-serial (the accumulated quantity is a real signed
+                # product, not a single activation bit) and not bounded by
+                # subcol_rows (see
+                # docs/binary_and_matmulfree_investigation.md).
+                per_layer.append(n_rows)
+                continue
             p = plan_of(l)
             if p is not None and p.cols_per_lane:
                 # a lane with a multiplier takes the whole activation in a clock

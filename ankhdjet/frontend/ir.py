@@ -77,6 +77,11 @@ class WeightTensor:
 
     @property
     def num_nonzero(self) -> int:
+        if self.scheme == QuantScheme.BINARY:
+            # A binary sign mask has no floating-drain state: 0 routes BL-,
+            # not "off", so every position is active (see
+            # docs/binary_and_matmulfree_investigation.md).
+            return self.data.size
         return int(np.count_nonzero(self.data))
 
 
