@@ -510,6 +510,40 @@ def absmean_quantize(raw: np.ndarray) -> tuple[np.ndarray, float]:
     return W, scale
 
 
+def _decode_ternary_tensor(
+    raw: np.ndarray, quantize: str | None,
+) -> tuple[np.ndarray, float, np.ndarray | None] | None:
+    """The one ternary decode ladder every architecture's weight loader
+    runs a stored tensor through: packed uint8 or plain ternary float
+    (decode_ternary), then group-scaled ternary (decode_group_ternary),
+    then -- if quantize="absmean" -- the b1.58 QAT transform. Shared by
+    load_weights (llama family) and _load_hgrn_bit_weights so a fix or
+    a new rung lands for every architecture at once, not just whichever
+    one someone happened to be looking at.
+
+    Returns (W_out_in int8, embedded_scale, group_scale) or None if
+    nothing matched. group_scale is the (in_features/G, out_features)
+    per-group array when decode_group_ternary matched (the caller
+    attaches it to WeightTensor.scale), else None; embedded_scale is
+    always a plain float (1.0 whenever group_scale is set), so
+    `scales[...]` means the same per-tensor multiplier regardless of
+    which rung matched.
+    """
+    decoded = decode_ternary(raw)
+    group_scale = None
+    if decoded is None:
+        grouped = decode_group_ternary(raw)
+        if grouped is not None:
+            W_g, s_g, _ = grouped
+            decoded, group_scale = (W_g, 1.0), s_g.T
+    if decoded is None and quantize == "absmean":
+        decoded = absmean_quantize(raw)
+    if decoded is None:
+        return None
+    W_out_in, embedded_scale = decoded
+    return W_out_in, embedded_scale, group_scale
+
+
 def load_weights(repo_id: str = "microsoft/bitnet-b1.58-2B-4T",
                  progress: bool = True,
                  quantize: str | None = None,
@@ -613,15 +647,7 @@ def load_weights(repo_id: str = "microsoft/bitnet-b1.58-2B-4T",
                 raw = t.cpu().numpy()
             else:
                 raw = t.to(dtype=torch.float32).cpu().numpy()
-            decoded = decode_ternary(raw)
-            group_scale = None
-            if decoded is None:
-                grouped = decode_group_ternary(raw)
-                if grouped is not None:
-                    W_g, s_g, _ = grouped
-                    decoded, group_scale = (W_g, 1.0), s_g.T        # (input groups, outputs)
-            if decoded is None and quantize == "absmean":
-                decoded = absmean_quantize(raw)
+            decoded = _decode_ternary_tensor(raw, quantize)
             if decoded is None:
                 why = (f"stored non-ternary ({t.dtype}); pass "
                        f"quantize='absmean' if this checkpoint holds "
@@ -630,7 +656,7 @@ def load_weights(repo_id: str = "microsoft/bitnet-b1.58-2B-4T",
                 scales[ir_name] = 1.0
                 n_done += 1
                 continue
-            W_out_in, embedded_scale = decoded
+            W_out_in, embedded_scale, group_scale = decoded
             # Stored layout is (out_features, in_features); transpose to
             # the IR convention (input_dim, output_dim).
             W = np.ascontiguousarray(W_out_in.T, dtype=np.int8)     # one byte per weight
@@ -723,14 +749,7 @@ def _load_hgrn_bit_weights(repo_id: str, progress: bool = True,
         with safe_open(name_to_file[weight_key], framework="pt") as f:
             t = f.get_tensor(weight_key)
             raw = t.to(dtype=torch.float32).cpu().numpy()
-            decoded = decode_ternary(raw)
-            if decoded is None:
-                grouped = decode_group_ternary(raw)
-                if grouped is not None:
-                    W_g, s_g, _ = grouped
-                    decoded = (W_g, 1.0)
-            if decoded is None and quantize == "absmean":
-                decoded = absmean_quantize(raw)
+            decoded = _decode_ternary_tensor(raw, quantize)
             if decoded is None:
                 why = (f"stored non-ternary ({t.dtype}); pass "
                        f"quantize='absmean' if this checkpoint holds "
@@ -739,13 +758,24 @@ def _load_hgrn_bit_weights(repo_id: str, progress: bool = True,
                 scales[ir_name] = 1.0
                 n_done += 1
                 continue
-            W_decoded, embedded_scale = decoded
+            W_decoded, embedded_scale, group_scale = decoded
             if ir_name == "embed":
                 # Stored (vocab, hidden) = (input_dim, output_dim)
                 # already in this layer's IR convention -- it is a
                 # lookup table (row = token id), not a Linear operand,
                 # so unlike every other projection here it needs no
-                # transpose.
+                # transpose. group_scale's (in/G, out) orientation above
+                # assumes the transposed convention every other branch
+                # uses, so it would be mis-oriented here; none of the
+                # real checkpoints hit this (embed always needs
+                # quantize="absmean", never decode_group_ternary -- see
+                # docs/matmulfree_hgrn_bit_investigation.md), so this is
+                # refused rather than silently stored wrong-axis.
+                if group_scale is not None:
+                    raise NotImplementedError(
+                        "embed decoded as group-scaled ternary -- "
+                        "group_scale's axis convention is not valid for "
+                        "the untransposed embedding table")
                 W = np.ascontiguousarray(W_decoded, dtype=np.int8)
             else:
                 W = np.ascontiguousarray(W_decoded.T, dtype=np.int8)
@@ -757,6 +787,7 @@ def _load_hgrn_bit_weights(repo_id: str, progress: bool = True,
 
         layer.weights["weight"] = WeightTensor(
             name="weight", data=W, scheme=QuantScheme.TERNARY,
+            scale=group_scale,
         )
         n_done += 1
         if progress and (n_done % 20 == 0 or n_done == n_total):

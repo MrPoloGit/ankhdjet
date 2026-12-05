@@ -208,6 +208,47 @@ def test_group_scaled_ternary_decodes_with_its_group():
     assert decode_group_ternary(raw[:, :500]) is None                          # no candidate divides the width
 
 
+def test_decode_ternary_tensor_carries_group_scale_through():
+    """_decode_ternary_tensor is the one ladder load_weights and
+    _load_hgrn_bit_weights both call -- every architecture must get the
+    real per-group scale back, not a dropped-on-the-floor 1.0 (the bug
+    the HGRN-bit path had before the two loaders were unified onto this
+    helper: it called decode_group_ternary directly and discarded its
+    scale array)."""
+    from ankhdjet.frontend.hf import _decode_ternary_tensor
+
+    rng = np.random.default_rng(5)
+
+    # Plain ternary: no group scale, embedded_scale is the real magnitude.
+    plain = rng.choice([-2.0, 0.0, 2.0], size=(4, 16)).astype(np.float32)
+    out = _decode_ternary_tensor(plain, quantize=None)
+    assert out is not None
+    W, embedded_scale, group_scale = out
+    assert group_scale is None and embedded_scale == 2.0
+
+    # Group-scaled ternary: group_scale must be the real (in/G, out) array,
+    # not None and not papered over with 1.0.
+    signs = rng.choice([-1, 0, 1], size=(6, 256)).astype(np.float32)
+    s = rng.uniform(0.005, 0.02, size=(6, 2)).astype(np.float32)
+    grouped = signs * np.repeat(s, 128, axis=1)
+    out = _decode_ternary_tensor(grouped, quantize=None)
+    assert out is not None
+    W, embedded_scale, group_scale = out
+    assert embedded_scale == 1.0
+    assert group_scale is not None
+    assert group_scale.shape == (2, 6)          # s.T: (in/G, out)
+    assert np.allclose(group_scale, s.T)
+
+    # Continuous QAT latent: refused unless quantize="absmean".
+    continuous = rng.normal(size=(4, 16)).astype(np.float32)
+    assert _decode_ternary_tensor(continuous, quantize=None) is None
+    out = _decode_ternary_tensor(continuous, quantize="absmean")
+    assert out is not None
+    W, embedded_scale, group_scale = out
+    assert group_scale is None
+    assert embedded_scale == pytest.approx(float(np.abs(continuous).mean()))
+
+
 def test_group_scaled_real_row_from_a_release():
     """A real k_proj row of a group-scaled ternary release, if its checkpoint
     tensor was fetched into the scratchpad, decodes at group 128."""
