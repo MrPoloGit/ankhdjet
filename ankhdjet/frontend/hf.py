@@ -119,6 +119,62 @@ class TransformerArch:
         return self.n_linear_attention_layers * per_block
 
 
+@dataclass
+class HGRNBitArch:
+    """HGRN-bit (MatMul-free LM, ridger/matmulfreellm) config, config.json
+    `model_type: "hgrn_bit"`. Wholly different shape from the llama/Qwen
+    family TransformerArch models: no attention heads or KV cache -- a
+    linear-RNN mixer (f/i/g/o BitLinear projections implementing an HGRN
+    gating recursion) replaces self_attn entirely, and the MLP has only
+    gate_proj (doubled output, split into a swiglu gate+value pair) and
+    down_proj, no up_proj. Confirmed against a real checkpoint
+    (ridger/MMfreeLM-370M): every BitLinear weight -- including
+    embeddings and lm_head, neither kept full-precision here unlike
+    BitNet -- is a continuous QAT master weight recovered by the
+    existing absmean ladder (`load_weights(..., quantize="absmean")`);
+    this is not a new quantization scheme, only a new architecture.
+    """
+    hidden_size: int
+    num_hidden_layers: int
+    num_heads: int
+    expand_ratio: int
+    intermediate_size: int   # resolved from hidden_ratio when config.json carries null
+    vocab_size: int
+    max_position_embeddings: int
+    name: str = "model"
+    hf_prefix: str = "model"
+
+    @property
+    def input_dim(self) -> int:
+        """The recurrent mixer's working width (i/f/g_proj output, o_proj
+        input): hidden_size * expand_ratio."""
+        return self.hidden_size * self.expand_ratio
+
+    @property
+    def recurrent_state_values(self) -> int:
+        """The recurrent state every stream keeps across all blocks: one
+        scalar per (head, head_dim) pair per block -- confirmed against
+        `mmfreelm/layers/hgrn_bit.py`'s `init_state`
+        (`param.new_zeros(batch_size, num_heads, head_dim)`), i.e. one
+        vector of size input_dim per block, not a matrix the way
+        gated-delta-net's linear-attention state is (see
+        TransformerArch.linear_state_values for that shape) -- HGRN's
+        recursion (`state_t = f_t * state_{t-1} + i_t`) is purely
+        elementwise, no outer product. This is the one genuinely new
+        area cost this architecture needs beyond the ternary fabric
+        weights (an SRAM/register analog of the KV cache); the
+        elementwise gating compute itself (sigmoid, swiglu, the gated
+        RMSNorm) is deliberately NOT costed here, the same way BitNet's
+        own swish activation and attn_norm/mlp_norm RMSNorms are not
+        costed anywhere in this estimator today -- adding a costing
+        model for this architecture's elementwise ops that no other
+        architecture has would be new, uncalibrated precision, not
+        parity. Short-conv state (`use_short_conv`) is excluded: false
+        in all three released checkpoint sizes checked (370M/1.3B/2.7B).
+        """
+        return self.num_hidden_layers * self.input_dim
+
+
 def _fetch_config(repo_id: str) -> dict:
     """Download just config.json from HuggingFace (~2 KB)."""
     from huggingface_hub import hf_hub_download
@@ -240,14 +296,113 @@ def build_ir_from_arch(arch: TransformerArch) -> ModelIR:
     return ModelIR(name=arch.name, layers=layers)
 
 
-def load_config(repo_id: str = "microsoft/bitnet-b1.58-2B-4T") -> tuple[ModelIR, TransformerArch]:
+def parse_hgrn_bit_config(cfg: dict, name: str = "model") -> HGRNBitArch:
+    """Parse an HGRN-bit (`model_type: "hgrn_bit"`) config.json. Fields
+    are named nothing like the llama family's (no num_attention_heads,
+    no intermediate_size unless explicitly set) -- confirmed against
+    ridger/MMfreeLM-370M's real config.json, not assumed from the
+    paper. `intermediate_size: null` is the normal case; it is resolved
+    the exact way HGRNBitMLP.__init__ does it (quoting
+    modeling_hgrn_bit.py verbatim): `intermediate_size =
+    int(hidden_size * hidden_ratio * 2 / 3); intermediate_size = 256 *
+    ((intermediate_size + 256 - 1) // 256)` -- truncate first, then
+    round UP to the next multiple of 256, not round-to-nearest. The
+    two agree for 370M and 2.7B (2816, 6912) but NOT for 1.3B, where
+    round-to-nearest silently gives 5376 against the real 5632 -- a
+    bug an earlier version of this function had, caught only by
+    reading the source directly rather than trusting that the 370M
+    match generalized."""
+    if cfg.get("model_type") != "hgrn_bit":
+        raise ValueError(f"{name}: not an hgrn_bit config (model_type={cfg.get('model_type')!r})")
+    hidden_size = cfg["hidden_size"]
+    hidden_ratio = cfg.get("hidden_ratio", 4)
+    intermediate = cfg.get("intermediate_size")
+    if not intermediate:
+        raw = int(hidden_size * hidden_ratio * 2 / 3)
+        intermediate = 256 * ((raw + 256 - 1) // 256)
+    return HGRNBitArch(
+        hidden_size=hidden_size,
+        num_hidden_layers=cfg["num_hidden_layers"],
+        num_heads=cfg.get("num_heads", 1),
+        expand_ratio=cfg.get("expand_ratio", 1),
+        intermediate_size=intermediate,
+        vocab_size=cfg["vocab_size"],
+        max_position_embeddings=cfg.get("max_position_embeddings", 2048),
+        name=name,
+        hf_prefix="model",
+    )
+
+
+def hgrn_bit_block_projections(arch: HGRNBitArch, b: int) -> list[tuple[str, str, int, int]]:
+    """The 6 matmul-resident BitLinear projections of HGRN-bit block `b`:
+    (IR layer name, module path, input_dim, output_dim). No q/k/v/o,
+    no up_proj -- the recurrent mixer (f/i/g_proj -> HGRN gating
+    recursion -> gated norm -> o_proj) replaces self-attention, and
+    the MLP's gate_proj alone carries both the gate and value halves
+    (output width 2x intermediate_size, split+swiglu'd before
+    down_proj) -- confirmed against real tensor shapes, not assumed.
+    Each BitLinear's own input RMSNorm (`<proj>.norm.weight`) and the
+    block-level attn_norm/mlp_norm/g_norm are intentionally not
+    modeled in the IR: no existing architecture in this frontend loads
+    norm weights into the IR (BitNet's attn_norm/mlp_norm are equally
+    skipped), only matmul-resident ternary weights are."""
+    h, d, ff = arch.hidden_size, arch.input_dim, arch.intermediate_size
+    base = f"{arch.hf_prefix}.layers.{b}"
+    return [
+        (f"b{b}_f", f"{base}.attn.f_proj", h, d),
+        (f"b{b}_i", f"{base}.attn.i_proj", h, d),
+        (f"b{b}_g", f"{base}.attn.g_proj", h, d),
+        (f"b{b}_o", f"{base}.attn.o_proj", d, h),
+        (f"b{b}_gate", f"{base}.mlp.gate_proj", h, 2 * ff),
+        (f"b{b}_down", f"{base}.mlp.down_proj", ff, h),
+    ]
+
+
+def build_hgrn_bit_ir(arch: HGRNBitArch) -> ModelIR:
+    """Construct a ModelIR with every block's 6 BitLinear projections
+    plus embeddings and lm_head. Unlike the llama-family path (whose
+    embed_tokens is tied/off-fabric for every known release),
+    HGRN-bit's embeddings ARE ternary (confirmed against the real
+    checkpoint), so they get a real EMBEDDING-type IR layer here -- the
+    one new layer kind this architecture actually uses. The recurrent
+    mixer's own gating recursion (sigmoid/swiglu/HGRN state update) and
+    the MLP's swiglu split have no matmul and are not represented here,
+    the same "behavioral, not a LINEAR layer" treatment attention
+    compute gets for the llama family.
+    """
+    layers: list[Layer] = []
+
+    def add(lname: str, n: int, m: int, layer_type: LayerType = LayerType.LINEAR) -> None:
+        layers.append(Layer(
+            name=lname, layer_type=layer_type,
+            weights={"weight": _zero_weight()},
+            input_dim=n, output_dim=m,
+        ))
+
+    add("embed", arch.vocab_size, arch.hidden_size, LayerType.EMBEDDING)
+    for b in range(arch.num_hidden_layers):
+        for lname, _, n, m in hgrn_bit_block_projections(arch, b):
+            add(lname, n, m)
+    add("lm_head", arch.hidden_size, arch.vocab_size)
+
+    return ModelIR(name=arch.name, layers=layers)
+
+
+def load_config(repo_id: str = "microsoft/bitnet-b1.58-2B-4T"
+               ) -> tuple[ModelIR, TransformerArch | HGRNBitArch]:
     """Architecture-only IR from a HuggingFace config.json.
 
     No full safetensors download, no torch dependency. Sufficient for
     area + throughput reports. Use load_weights() for bit-exact validation.
+    Dispatches on `model_type`: "hgrn_bit" (MatMul-free LM) builds an
+    HGRNBitArch/IR; everything else goes through the llama-family path.
     """
     cfg = _fetch_config(repo_id)
-    arch = parse_hf_config(cfg, name=repo_id.split("/")[-1].replace("-", "_"))
+    name = repo_id.split("/")[-1].replace("-", "_")
+    if cfg.get("model_type") == "hgrn_bit":
+        arch = parse_hgrn_bit_config(cfg, name=name)
+        return build_hgrn_bit_ir(arch), arch
+    arch = parse_hf_config(cfg, name=name)
     return build_ir_from_arch(arch), arch
 
 
@@ -378,12 +533,20 @@ def load_weights(repo_id: str = "microsoft/bitnet-b1.58-2B-4T",
     divisor; it is converted to the multiplier convention here, so the
     dict means one thing across storage formats.
     """
+    if quantize not in (None, "absmean"):
+        raise ValueError(f"unknown quantize mode {quantize!r}")
+
+    local_dir = Path(repo_id)
+    if local_dir.is_dir():
+        cfg_probe = json.loads((local_dir / "config.json").read_text())
+    else:
+        cfg_probe = _fetch_config(repo_id)
+    if cfg_probe.get("model_type") == "hgrn_bit":
+        return _load_hgrn_bit_weights(repo_id, progress=progress, quantize=quantize)
+
     import torch
     from huggingface_hub import snapshot_download
     from safetensors import safe_open
-
-    if quantize not in (None, "absmean"):
-        raise ValueError(f"unknown quantize mode {quantize!r}")
 
     snapshot = snapshot_download(
         repo_id=repo_id,
@@ -493,6 +656,110 @@ def load_weights(repo_id: str = "microsoft/bitnet-b1.58-2B-4T",
             scale=group_scale,
         )
 
+        n_done += 1
+        if progress and (n_done % 20 == 0 or n_done == n_total):
+            print(f"  loaded {n_done}/{n_total} layers", flush=True)
+
+    return model, arch, scales
+
+
+def _load_hgrn_bit_weights(repo_id: str, progress: bool = True,
+                           quantize: str | None = None,
+                           ) -> tuple[ModelIR, HGRNBitArch, dict[str, float]]:
+    """load_weights' HGRN-bit path: every BitLinear weight (including
+    embeddings and lm_head, unlike the llama family) is a continuous
+    QAT master weight -- confirmed against the real
+    ridger/MMfreeLM-370M checkpoint, where every projection, not just
+    some, reproduces a clean {-1,0,+1} ~33/33/33 split under the
+    absmean transform. Dispatched from load_weights when
+    config.json's model_type is "hgrn_bit"; see HGRNBitArch and
+    hgrn_bit_block_projections for why the projection set and
+    dimensions differ from the llama family.
+    """
+    import torch
+    from safetensors import safe_open
+
+    local_dir = Path(repo_id)
+    if local_dir.is_dir():
+        snapshot_dir = local_dir
+        name = local_dir.name.replace("-", "_")
+    else:
+        from huggingface_hub import snapshot_download
+        snapshot_dir = Path(snapshot_download(
+            repo_id=repo_id, allow_patterns=["*.safetensors", "*.json"]))
+        name = repo_id.split("/")[-1].replace("-", "_")
+
+    cfg = json.loads((snapshot_dir / "config.json").read_text())
+    arch = parse_hgrn_bit_config(cfg, name=name)
+    model = build_hgrn_bit_ir(arch)
+    by_name = {l.name: l for l in model.layers}
+
+    layer_to_hf: dict[str, str] = {"embed": f"{arch.hf_prefix}.embeddings",
+                                   "lm_head": "lm_head"}
+    for b in range(arch.num_hidden_layers):
+        for lname, path, _, _ in hgrn_bit_block_projections(arch, b):
+            layer_to_hf[lname] = path
+
+    safetensors_files = sorted(snapshot_dir.glob("*.safetensors"))
+    if not safetensors_files:
+        raise RuntimeError(f"no safetensors found under {snapshot_dir}")
+    name_to_file: dict[str, Path] = {}
+    for sf in safetensors_files:
+        with safe_open(sf, framework="pt") as f:
+            for k in f.keys():
+                name_to_file[k] = sf
+
+    missing = [n for n, p in layer_to_hf.items() if f"{p}.weight" not in name_to_file]
+    if missing:
+        raise RuntimeError(
+            f"{repo_id}: {len(missing)} projection tensors not found under "
+            f"the frontend's naming map (first: {missing[0]})")
+
+    scales: dict[str, float] = {}
+    n_done, n_total = 0, len(layer_to_hf)
+    for ir_name, hf_path in layer_to_hf.items():
+        weight_key = f"{hf_path}.weight"
+        layer = by_name[ir_name]
+        n, m = layer.input_dim, layer.output_dim
+
+        with safe_open(name_to_file[weight_key], framework="pt") as f:
+            t = f.get_tensor(weight_key)
+            raw = t.to(dtype=torch.float32).cpu().numpy()
+            decoded = decode_ternary(raw)
+            if decoded is None:
+                grouped = decode_group_ternary(raw)
+                if grouped is not None:
+                    W_g, s_g, _ = grouped
+                    decoded = (W_g, 1.0)
+            if decoded is None and quantize == "absmean":
+                decoded = absmean_quantize(raw)
+            if decoded is None:
+                why = (f"stored non-ternary ({t.dtype}); pass "
+                       f"quantize='absmean' if this checkpoint holds "
+                       f"QAT master weights")
+                _warn_placeholder(ir_name, why)
+                scales[ir_name] = 1.0
+                n_done += 1
+                continue
+            W_decoded, embedded_scale = decoded
+            if ir_name == "embed":
+                # Stored (vocab, hidden) = (input_dim, output_dim)
+                # already in this layer's IR convention -- it is a
+                # lookup table (row = token id), not a Linear operand,
+                # so unlike every other projection here it needs no
+                # transpose.
+                W = np.ascontiguousarray(W_decoded, dtype=np.int8)
+            else:
+                W = np.ascontiguousarray(W_decoded.T, dtype=np.int8)
+            if W.shape != (n, m):
+                raise RuntimeError(
+                    f"{ir_name}: decoded shape {W.shape} != expected "
+                    f"{(n, m)} from config.json")
+            scales[ir_name] = embedded_scale
+
+        layer.weights["weight"] = WeightTensor(
+            name="weight", data=W, scheme=QuantScheme.TERNARY,
+        )
         n_done += 1
         if progress and (n_done % 20 == 0 or n_done == n_total):
             print(f"  loaded {n_done}/{n_total} layers", flush=True)
