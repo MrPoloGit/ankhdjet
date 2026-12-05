@@ -68,18 +68,3 @@ def test_compare_pdks_biroma_gated_outside_window() -> None:
         f"--biroma changed the 130 nm anchor ({sky_plain.group(1)} -> "
         f"{sky_biroma.group(1)}) despite the NO-GO window guard"
     )
-
-
-def test_compare_pdks_digital_readout_smaller() -> None:
-    """The digital readout tier replaces per-bitline comparators with
-    samplers, so the 130 nm anchor's area must shrink under
-    --readout digital."""
-    out_analog = _run_compare_pdks("--readout", "analog")
-    out_digital = _run_compare_pdks("--readout", "digital")
-    a = re.search(SKY_V4_ROW, out_analog, re.MULTILINE)
-    d = re.search(SKY_V4_ROW, out_digital, re.MULTILINE)
-    assert a and d
-    assert float(d.group(1)) < float(a.group(1)), (
-        f"digital readout {d.group(1)} not smaller than analog "
-        f"{a.group(1)} -- readout-tier modeling broke"
-    )

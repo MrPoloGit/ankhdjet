@@ -33,34 +33,29 @@ port recovers) and `sky130_v4` (the silicon-verified as-built cell,
 decomposes as 2× encoding (one weight per cell vs BiROMA's two) ×
 2.33× column pitch (BL strips, li ground network, mask-jog lanes) ×
 1.46× row pitch (gate-top contact stack at L=0.17). Because chip area
-is periphery-dominated, the as-built anchor costs ~14% total area at
+is periphery-dominated, the as-built anchor costs ~29% total area at
 the 22M reference shape, not 6.8×.
 
-Estimates model the as-built 64-row bitline depth and report the
-readout tier explicitly: analog (per-sub-column clocked StrongARM
-comparators) or digital (full-swing bitline samplers, anchored to the
-measured sampler32 synthesis). Below 28 nm only the digital tier
-exists, so the asap7 anchor reports digital readout.
+Estimates model the as-built 64-row bitline depth with the digital
+readout, a full-swing sampler per bitline anchored to the measured
+sampler32 synthesis.
 
-From `ankhdjet compare` (22M-param shape, tile_cols=16, bracketed
-throughput):
+The table below comes from `ankhdjet compare` (22M-param shape,
+tile_cols=16, bracketed throughput).
 
-| anchor | readout | total mm² | cells mm² | periphery mm² | tok/s (mid) |
-|---|---|---|---|---|---|
-| sky130_v4 (as built) | analog | 458.2 | 48.4 | 334.3 | 190,476 |
-| sky130_v4 (as built) | digital | 285.2 | 48.4 | 183.9 | 190,476 |
-| sky130_biroma_bound | analog | 401.2 | 7.1 | 326.1 | 190,476 |
-| asap7 (anchored) | digital | 4.9 | 1.5 | 2.4 | 1,413,761 |
+| anchor | total mm² | cells mm² | periphery mm² | tok/s (mid) |
+|---|---|---|---|---|
+| sky130_v4 (as built) | 255.1 | 48.4 | 157.7 | 191,022 |
+| sky130_biroma_bound | 198.1 | 7.1 | 149.4 | 191,022 |
+| asap7 (anchored) | 3.4 | 0.6 | 2.0 | 1,421,801 |
 
-From `ankhdjet fit --bracketed` at a reticle-class 815 mm² die, largest fitting BitNet-class shape:
+The next comes from `ankhdjet fit --bracketed` at a reticle-class
+815 mm² die, the largest fitting BitNet-class shape per anchor.
 
 | anchor | largest fit | area | tok/s (mid) |
 |---|---|---|---|
-| sky130_biroma_bound | 41.5M (512×8) | 773 mm² | 303,030 |
-| sky130_v4 (as built) | 22.9M (384×6) | 530 mm² | 320,513 |
-
-(fit table at analog readout; the digital tier's smaller periphery
-fits more at every anchor)
+| sky130_biroma_bound | 109.5M (768×12) | 803 mm² | 254,777 |
+| sky130_v4 (as built) | 41.5M (512×8) | 496 mm² | 295,421 |
 
 The asap7 anchor carries a measured synthesis point (2026-07-13): the
 digital-tier controller synthesizes to 107.85 µm² against the ORFS
@@ -73,43 +68,47 @@ node's periphery calibration to 0.42.
 
 The entire microsoft/bitnet-b1.58-2B-4T (2.4B ternary LINEAR weights,
 30 blocks, hidden 2560, 4096-token KV context) fits a single
-reticle-class die at the anchored ASAP7 density, digital readout:
+reticle-class die at the anchored ASAP7 density with digital readout.
 
 | bitlines | acts | total mm² | of 815 mm² | tok/s (mid) |
 |---|---|---|---|---|
-| 256-row | A8 | 300.1 | 36.8% | 357,739 |
-| 64-row | A8 | 340.0 | 41.7% | 1,338,091 |
-| 64-row | A4 | 339.2 | 41.6% | 2,463,054 |
+| 256-row | A8 | 178.1 | 21.8% | 357,739 |
+| 64-row | A8 | 198.5 | 24.4% | 1,338,091 |
+| 64-row | A4 | 197.7 | 24.3% | 2,450,980 |
 
-Breakdown at 256-row/A8: cells 145.9 mm² (2.08B ternary weights x
-0.07 µm²/weight), periphery 68.1, KV cache SRAM 50.3, attention
-engine 1.7, die overhead 32. The bf16-tied lm_head (328M params) is
-off-fabric, matching the emitter, and is excluded from the hardwired
-die (a large embedding table accounted separately, not ternary
-silicon). The bottom-up bitcell carries a stated 0.05-0.10 µm²
-sensitivity band, bounding the total at roughly 250-370 mm². At 7 nm
-the bitline-depth tradeoff inverts from the 130 nm analog calculus:
-64-row bitlines cost +14% area for 3.7x the throughput, since the
-per-pass row window, not the sense periphery, dominates. All numbers
-are calibrated model estimates from ankhdjet estimate
-(--readout digital), not silicon, and are decode-fabric rates: on-die
-periphery cycles (attention, KV access, inter-layer transport) are
-charged per token, but the off-fabric lm_head and sampling are the
-host's (at 64-row/A4 the head alone implies ~1.6 PFLOP/s of bf16).
+The breakdown at 256-row/A8 is cells 56.3 mm² (2.08B ternary weights
+x 0.027 µm²/weight), periphery 51.7, KV cache SRAM 50.3, attention
+engine 0.7 and die overhead 19.1. The bf16-tied lm_head (328M params)
+is off-fabric, matching the emitter, and is excluded from the
+hardwired die (a large embedding table accounted separately, not
+ternary silicon). The cell is the verified SKY130 bitcell carried over
+at ASAP7's metal and gate pitches. Compacting it to the bare
+transistor pitch, which removes the 2.33x column and 1.46x row
+inflation decomposed above, would cut the cells to about 17 mm² and
+the total to about 127 mm², so the total sits between roughly 127 and
+178 mm². At 7 nm the bitline-depth tradeoff inverts from the 130 nm
+calculus, as 64-row bitlines cost +11% area for 3.7x the throughput
+because the per-pass row window, not the sense periphery, dominates.
+All numbers are calibrated model estimates from ankhdjet estimate,
+not silicon, and are decode-fabric rates. On-die periphery cycles
+(attention, KV access, inter-layer transport) are charged per token,
+but the off-fabric lm_head and sampling are the host's (at 64-row/A4
+the head alone implies ~1.6 PFLOP/s of bf16).
 
-The full depth sweep (A4 shown; A8 halves throughput at near-equal
-area) has no sharp knee: area asymptotes at the ~325 mm2 cell+KV
-floor while throughput halves per depth doubling, so throughput
-density favors shallow bitlines monotonically within the model:
+The full depth sweep (A4 shown, A8 halves throughput at near-equal
+area) has no sharp knee. Area falls toward a floor of about 170 mm²
+set by the cells and the KV cache while throughput halves per depth
+doubling, so throughput density favors shallow bitlines monotonically
+within the model.
 
 | rows | mm2 | tok/s | tok/s per mm2 |
 |---|---|---|---|
-| 16 | 484 | 6.67M | 13,783 |
-| 32 | 390 | 4.21M | 10,801 |
-| 64 | 339 | 2.46M | 7,263 |
-| 128 | 312 | 1.33M | 4,282 |
-| 256 | 297 | 699k | 2,355 |
-| 512 | 289 | 358k | 1,237 |
+| 16 | 289 | 6.67M | 23,057 |
+| 32 | 228 | 4.25M | 18,623 |
+| 64 | 198 | 2.45M | 12,398 |
+| 128 | 182 | 1.34M | 7,334 |
+| 256 | 175 | 699k | 4,000 |
+| 512 | 171 | 358k | 2,091 |
 
 Model risk concentrates at the extremes: deep points assume one row
 per 667 ps clock regardless of bitline RC (optimistic at 512), and
@@ -152,39 +151,40 @@ above.
 
 ## Ternary checkpoint coverage
 
-The frontend is checkpoint-agnostic: any HuggingFace release whose
+The frontend is checkpoint-agnostic. Any HuggingFace release whose
 matmul weights decode to {-1, 0, +1} with per-tensor scales compiles,
 with the storage format detected per tensor (packed 2-bit,
-ternary-valued float, opt-in absmean for QAT master weights; anything
-else is refused with a precise diagnosis, never silently quantized).
-Coverage measured across five organizations' releases; die area is
-the calibrated ASAP7 estimator's minimum-area configuration (digital
-tier, mid bracket, 4096-token KV):
+ternary-valued float, opt-in absmean for QAT master weights). Anything
+else is refused with a precise diagnosis, never silently quantized.
+Coverage is measured across five organizations' releases. Die area is
+`ankhdjet estimate -- --pdk asap7 --repo-id <checkpoint> --subcol-rows
+256`, the estimator's minimum-area configuration at 256 rows per
+bitline with the KV cache sized at the model's own position limit.
 
-| Checkpoint | Storage | Fabric weights | Ingest evidence | ASAP7 die (mm2) |
-|---|---|---|---|---|
-| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 57 |
-| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | config-only (absmean opt-in applies) | 210 |
-| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | full decode (zero frac 0.297) | 213 |
-| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 282 |
-| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | full decode (zero frac 0.411) | 238 |
-| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 340 |
-| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | config-only | 424 |
-| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | config-only | 671 |
-| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | config-only | 759 |
-| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | config-only | 950 |
-| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | config-only | 997 |
-| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | full decode, streamed (zero frac 0.357) | 988 |
+| Checkpoint | Storage | Fabric weights | Position limit | Ingest evidence | ASAP7 die (mm2) |
+|---|---|---|---|---|---|
+| SpectraSuite/TriLM_190M_Unpacked | ternary fp16 | 0.113 B | 2,048 | full decode (zero frac 0.407) + compiled bundle: 6,912 macros, audit 112/112 bit-exact, standalone iverilog elaboration | 30 |
+| 1bitLLM/bitnet_b1_58-large | f32 QAT master | 0.679 B | 2,048 | config-only (absmean opt-in applies) | 102 |
+| tiiuae/Falcon3-1B-Instruct-1.58bit | packed u8 | 1.132 B | 8,192 | full decode (zero frac 0.297) | 179 |
+| prism-ml/Ternary-Bonsai-1.7B-unpacked | group-scaled fp16 | 1.409 B | 32,768 | refused with diagnosis: sign mask recoverable, per-group scales exceed the per-tensor requantize contract | 766 |
+| tiiuae/Falcon-E-1B-Base | packed u8 | 1.585 B | 32,768 | full decode (zero frac 0.411) | 245 |
+| microsoft/bitnet-b1.58-2B-4T | packed u8 | 2.084 B | 4,096 | full decode (zero frac 0.422); emission audit 210/210 bit-exact | 178 |
+| tiiuae/Falcon-E-3B-Base | packed u8 | 2.919 B | 32,768 | config-only | 372 |
+| 1bitLLM/bitnet_b1_58-3B | f32 QAT master | 3.222 B | 2,048 | config-only | 299 |
+| SpectraSuite/TriLM_3.9B_Unpacked | ternary fp16 | 3.681 B | 2,048 | config-only | 338 |
+| tiiuae/Falcon3-7B-Instruct-1.58bit | packed u8 | 6.650 B | 32,768 | config-only | 1034 |
+| prism-ml/Ternary-Bonsai-8B-unpacked | group-scaled fp16 | 6.946 B | 65,536 | config-only | 2104 |
+| HF1BitLLM/Llama3-8B-1.58-100B-tokens | packed u8 | 6.979 B | 8,192 | full decode, streamed (zero frac 0.357) | 547 |
 
-Everything at 3.9 B fabric weights and below estimates inside one
-reticle-class ASAP7 die (~815 mm2); the ~7 B releases estimate just
-past one reticle, the multi-die class. The refusal
+Ten of the twelve releases estimate inside one reticle-class ASAP7
+die (~815 mm2). Falcon3-7B and Ternary-Bonsai-8B exceed it, with most
+of their area in the KV cache their position limits require. The refusal
 posture is quantified by a cross-format experiment on the flagship:
 applying the absmean transform to the released bf16 master weights
 reproduces 98.47% of the packed release's ternary values (31.9 M of
 2,084 M positions differ, rounding-boundary flips on
 bf16-quantized masters), so coercing a non-ternary checkpoint
-produces a near twin of the model, not the model; the strict ladder
+produces a near twin of the model, not the model. The strict ladder
 therefore decodes exact ternary storage only and quantizes nothing
 without an explicit request.
 

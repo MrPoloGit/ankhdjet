@@ -1,0 +1,265 @@
+{
+ "pdks": [
+  "asap7",
+  "generic_28nm",
+  "generic_65nm",
+  "generic_6nm",
+  "gf180",
+  "sky130_biroma_bound",
+  "sky130_v4"
+ ],
+ "cases": {
+  "asap7/64/plain": {
+   "cells_um2": 56269209.59999994,
+   "peripherals_um2": 67820398.51008007,
+   "kv_um2": 50331648.0,
+   "attention_um2": 2843725.5,
+   "die_overhead_um2": 21271797.7932096,
+   "total_um2": 198536779.40328962,
+   "cycles_per_token": 1113
+  },
+  "asap7/64/biroma": {
+   "cells_um2": 28134604.79999997,
+   "peripherals_um2": 63600207.79007992,
+   "kv_um2": 50331648.0,
+   "attention_um2": 2843725.5,
+   "die_overhead_um2": 17389222.33080959,
+   "total_um2": 162299408.4208895,
+   "cycles_per_token": 1113
+  },
+  "asap7/256/plain": {
+   "cells_um2": 56269209.59999994,
+   "peripherals_um2": 51674007.429119974,
+   "kv_um2": 50331648.0,
+   "attention_um2": 710958.78,
+   "die_overhead_um2": 19078298.85709439,
+   "total_um2": 178064122.6662143,
+   "cycles_per_token": 4185
+  },
+  "asap7/256/biroma": {
+   "cells_um2": 28134604.79999997,
+   "peripherals_um2": 47453816.70912003,
+   "kv_um2": 50331648.0,
+   "attention_um2": 710958.78,
+   "die_overhead_um2": 15195723.3946944,
+   "total_um2": 141826751.6838144,
+   "cycles_per_token": 4188
+  },
+  "generic_28nm/64/plain": {
+   "cells_um2": 310522675.1999997,
+   "peripherals_um2": 626390032.3840004,
+   "kv_um2": 226492416.0,
+   "attention_um2": 26849625.0,
+   "die_overhead_um2": 178538212.2876,
+   "total_um2": 1368792960.8716002,
+   "cycles_per_token": 1113
+  },
+  "generic_28nm/64/biroma": {
+   "cells_um2": 155261337.59999985,
+   "peripherals_um2": 598442991.6160002,
+   "kv_um2": 226492416.0,
+   "attention_um2": 26849625.0,
+   "die_overhead_um2": 151056955.5324,
+   "total_um2": 1158103325.7484002,
+   "cycles_per_token": 1113
+  },
+  "generic_28nm/256/plain": {
+   "cells_um2": 310522675.1999997,
+   "peripherals_um2": 469963583.4880003,
+   "kv_um2": 226492416.0,
+   "attention_um2": 6712665.0,
+   "die_overhead_um2": 152053700.95319998,
+   "total_um2": 1165745040.6412,
+   "cycles_per_token": 4185
+  },
+  "generic_28nm/256/biroma": {
+   "cells_um2": 155261337.59999985,
+   "peripherals_um2": 442016542.7199995,
+   "kv_um2": 226492416.0,
+   "attention_um2": 6712665.0,
+   "die_overhead_um2": 124572444.1979999,
+   "total_um2": 955055405.5179992,
+   "cycles_per_token": 4185
+  },
+  "generic_65nm/64/plain": {
+   "cells_um2": 1151434751.999998,
+   "peripherals_um2": 3307779727.3600025,
+   "kv_um2": 893386752.0,
+   "attention_um2": 145921875.0,
+   "die_overhead_um2": 824778465.9540001,
+   "total_um2": 6323301572.314001,
+   "cycles_per_token": 1084
+  },
+  "generic_65nm/64/biroma": {
+   "cells_um2": 575717375.999999,
+   "peripherals_um2": 3204150599.680005,
+   "kv_um2": 893386752.0,
+   "attention_um2": 145921875.0,
+   "die_overhead_um2": 722876490.4020005,
+   "total_um2": 5542053093.082005,
+   "cycles_per_token": 1084
+  },
+  "generic_65nm/256/plain": {
+   "cells_um2": 1151434751.999998,
+   "peripherals_um2": 2457635983.3600016,
+   "kv_um2": 893386752.0,
+   "attention_um2": 36481875.0,
+   "die_overhead_um2": 680840904.354,
+   "total_um2": 5219780266.714,
+   "cycles_per_token": 4156
+  },
+  "generic_65nm/256/biroma": {
+   "cells_um2": 575717375.999999,
+   "peripherals_um2": 2354006855.6799994,
+   "kv_um2": 893386752.0,
+   "attention_um2": 36481875.0,
+   "die_overhead_um2": 578938928.8019997,
+   "total_um2": 4438531787.481998,
+   "cycles_per_token": 4156
+  },
+  "generic_6nm/64/plain": {
+   "cells_um2": 66689433.59999993,
+   "peripherals_um2": 47883770.75712001,
+   "kv_um2": 49073356.8,
+   "attention_um2": 1814100.7499999998,
+   "die_overhead_um2": 19855279.42885439,
+   "total_um2": 185315941.33597434,
+   "cycles_per_token": 1113
+  },
+  "generic_6nm/64/biroma": {
+   "cells_um2": 33344716.799999963,
+   "peripherals_um2": 42882063.23712006,
+   "kv_um2": 49073356.8,
+   "attention_um2": 1814100.7499999998,
+   "die_overhead_um2": 15253708.510454403,
+   "total_um2": 142367946.09757444,
+   "cycles_per_token": 1113
+  },
+  "generic_6nm/256/plain": {
+   "cells_um2": 66689433.59999993,
+   "peripherals_um2": 37583486.79168,
+   "kv_um2": 49073356.8,
+   "attention_um2": 453542.6699999999,
+   "die_overhead_um2": 18455978.383401588,
+   "total_um2": 172255798.24508148,
+   "cycles_per_token": 4185
+  },
+  "generic_6nm/256/biroma": {
+   "cells_um2": 33344716.799999963,
+   "peripherals_um2": 32581779.27167999,
+   "kv_um2": 49073356.8,
+   "attention_um2": 453542.6699999999,
+   "die_overhead_um2": 13854407.465001592,
+   "total_um2": 129307803.00668155,
+   "cycles_per_token": 4185
+  },
+  "gf180/64/plain": {
+   "cells_um2": 8836349952.00001,
+   "peripherals_um2": 21277232332.799995,
+   "kv_um2": 2415919104.0,
+   "attention_um2": 1120680000.0,
+   "die_overhead_um2": 5047527208.320001,
+   "total_um2": 38697708597.12,
+   "cycles_per_token": 1084
+  },
+  "gf180/64/biroma": {
+   "cells_um2": 4418174976.000005,
+   "peripherals_um2": 20393597337.600014,
+   "kv_um2": 2415919104.0,
+   "attention_um2": 1120680000.0,
+   "die_overhead_um2": 4252255712.6400023,
+   "total_um2": 32600627130.24002,
+   "cycles_per_token": 1086
+  },
+  "gf180/256/plain": {
+   "cells_um2": 8836349952.00001,
+   "peripherals_um2": 14637465600.0,
+   "kv_um2": 2415919104.0,
+   "attention_um2": 280180800.0,
+   "die_overhead_um2": 3925487318.400001,
+   "total_um2": 30095402774.40001,
+   "cycles_per_token": 4156
+  },
+  "gf180/256/biroma": {
+   "cells_um2": 4418174976.000005,
+   "peripherals_um2": 13753830604.800018,
+   "kv_um2": 2415919104.0,
+   "attention_um2": 280180800.0,
+   "die_overhead_um2": 3130215822.720003,
+   "total_um2": 23998321307.520027,
+   "cycles_per_token": 4156
+  },
+  "sky130_biroma_bound/64/plain": {
+   "cells_um2": 677314560.0,
+   "peripherals_um2": 5216182272.000008,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 291843750.0,
+   "die_overhead_um2": 1116544767.3000011,
+   "total_um2": 8560176549.300009,
+   "cycles_per_token": 1084
+  },
+  "sky130_biroma_bound/64/biroma": {
+   "cells_um2": 338657280.0,
+   "peripherals_um2": 5148450816.000006,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 291843750.0,
+   "die_overhead_um2": 1055586456.9000008,
+   "total_um2": 8092829502.900006,
+   "cycles_per_token": 1086
+  },
+  "sky130_biroma_bound/256/plain": {
+   "cells_um2": 677314560.0,
+   "peripherals_um2": 3487076352.000001,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 72963750.0,
+   "die_overhead_um2": 824346879.3000001,
+   "total_um2": 6319992741.300001,
+   "cycles_per_token": 4156
+  },
+  "sky130_biroma_bound/256/biroma": {
+   "cells_um2": 338657280.0,
+   "peripherals_um2": 3419344896.0000043,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 72963750.0,
+   "die_overhead_um2": 763388568.9000006,
+   "total_um2": 5852645694.900004,
+   "cycles_per_token": 4158
+  },
+  "sky130_v4/64/plain": {
+   "cells_um2": 4605739007.999992,
+   "peripherals_um2": 6001867161.599988,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 291843750.0,
+   "die_overhead_um2": 1823661167.939997,
+   "total_um2": 13981402287.539976,
+   "cycles_per_token": 1084
+  },
+  "sky130_v4/64/biroma": {
+   "cells_um2": 2302869503.999996,
+   "peripherals_um2": 5541293260.799993,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 291843750.0,
+   "die_overhead_um2": 1409144657.2199981,
+   "total_um2": 10803442372.019985,
+   "cycles_per_token": 1084
+  },
+  "sky130_v4/256/plain": {
+   "cells_um2": 4605739007.999992,
+   "peripherals_um2": 4272761241.5999923,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 72963750.0,
+   "die_overhead_um2": 1531463279.9399977,
+   "total_um2": 11741218479.539982,
+   "cycles_per_token": 4156
+  },
+  "sky130_v4/256/biroma": {
+   "cells_um2": 2302869503.999996,
+   "peripherals_um2": 3812187340.7999935,
+   "kv_um2": 1258291200.0,
+   "attention_um2": 72963750.0,
+   "die_overhead_um2": 1116946769.2199984,
+   "total_um2": 8563258564.019988,
+   "cycles_per_token": 4156
+  }
+ }
+}

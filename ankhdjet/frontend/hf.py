@@ -38,8 +38,7 @@ Plus a final lm_head (vocab projection). Attention compute itself
 (softmax(QK^T/sqrt(d))V) is NOT a LINEAR layer and is handled separately
 by a fixed-function ATTENTION_BLOCK in the area model.
 
-Hybrid-attention configs (the Qwen3.5/3.6 family and its ternary
-derivatives) name each block's type in `layer_types`; a linear-attention
+Hybrid-attention configs name each block's type in `layer_types`; a linear-attention
 block (gated delta rule) carries its projections under linear_attn:
   in_proj_qkv, in_proj_z, in_proj_a, in_proj_b, out_proj
 and keeps a fixed recurrent state per stream instead of a KV cache. A
@@ -64,8 +63,7 @@ from ankhdjet.frontend.ir import (
 @dataclass
 class TransformerArch:
     """Subset of llama-family config.json fields used to build the IR,
-    with the hybrid-attention fields of the Qwen3.5-class configs: the
-    per-block layer types, the linear-attention head geometry, and the
+    with the hybrid-attention fields: the per-block layer types, the linear-attention head geometry, and the
     output gate that doubles q_proj."""
     hidden_size: int
     num_hidden_layers: int

@@ -83,9 +83,11 @@ records and failure logs.
 Add a PDK descriptor with a synthesis anchor (the digital wrapper
 RTL synthesized against the PDK's standard cells) and throughput
 evidence per the calibration methodology, so `ankhdjet compare` and
-`ankhdjet fit` report the new node with bracketed values. A
-predictive or NDA-bound PDK that cannot publish signoff artifacts is
-still estimator-supportable; mark the calibration sources.
+`ankhdjet fit` report the new node with bracketed values. A published
+compact ROM cell in `rom_bit_um2` lets the node report multi-bit
+estimates too. A predictive or NDA-bound PDK that cannot publish signoff
+artifacts is still estimator-supportable, with its calibration sources
+marked.
 
 ## Analog variant addendum
 
