@@ -892,3 +892,43 @@ prior silicon used. Nothing about the binary-support RTL/IR/backend
 work (`cirom_dig_ctrl_affine.sv`, the affine IR fields, the decoders)
 needed to change at all -- the entire blocker was upstream, in stale
 local build artifacts for a macro shared by both chips.
+
+**Update (2026-12-04): the area/throughput estimator (`ankhdjet/
+estimate/area_model.py`) now covers QuantScheme.BINARY -- it had
+never been touched by any of the work above.** Found while rebasing
+this branch onto master's group-scaled-ternary changes: `estimate_layer`'s
+default-plan path raised `ValueError` for any non-ternary scheme, and
+the real `ankhdjet estimate` CLI path (which always passes an
+explicit ternary `ArrayPlan`) didn't raise but silently reused
+ternary's bit-serial popcount-tree periphery cost for binary layers
+with no warning, understating area for both scale_axis cases:
+
+- `scale_axis="output"` (`requantize_affine.sv`/`cirom_act_total_beh.sv`):
+  cell array and bitline periphery are unchanged (same
+  `cirom_nor_tile`, same mask-programmed 1T cell -- confirmed nothing
+  new is needed there, see above), but the model was missing the one
+  new array-wide accumulator (`cirom_act_total_beh`, paid once per
+  layer, not once per lane) and, between layers, `requantize_affine`'s
+  two constant multiplies (`hit*scale + act_total*bias`) where
+  `requantize.sv` only needs one.
+- `scale_axis="input"` (`cirom_input_axis_affine_beh.sv`): no popcount
+  tree applies at all (the accumulated quantity is a real signed
+  product, not a single activation bit) -- modeled from scratch as two
+  array-wide shared multiplies (act*scale, act*bias, costed with the
+  same calibrated plain-multiply-accumulate primitive as the
+  "multibit" precision) plus one WACC-wide adder per output column
+  plus the bias accumulator, with its own per-column `requantize`
+  folded in (its module already contains it, so `estimate_pipeline`
+  must not add a separate between-layer stage after it). Cycle count
+  for this axis is also fixed: one row per cycle (N cycles total),
+  not the bit-serial, subcol-bounded convention every other layer
+  uses.
+- Also fixed in the same pass: `WeightTensor.num_nonzero` was
+  counting a binary sign mask's `0` values (BL-) as "inactive", the
+  same bug as ternary's genuine floating-drain zero -- it silently
+  under-reported `active_cells` and the IR summary's sparsity% for
+  every binary layer that existed before this update.
+
+New coverage: `tests/test_binary_area_model.py`. No ternary numbers
+changed (`tests/test_area_model.py`, `tests/test_estimate_golden.py`
+unaffected).
